@@ -259,6 +259,18 @@ def lcb_check_correctness_v2(sample, generation, timeout=6, debug=False):
         raise ValueError("Sample must contain at least one test case")
     sample = postprocess_lcb_sample(sample)
 
+    # Parse sample["input_output"] lazily and cache the result: this string is
+    # freshly serialized by postprocess_lcb_sample and was previously parsed
+    # up to three times per sample. The first parse still happens at the same
+    # call site (p.join timeout computation), so exception timing is unchanged.
+    in_outs_cache = None
+
+    def _get_in_outs():
+        nonlocal in_outs_cache
+        if in_outs_cache is None:
+            in_outs_cache = json.loads(sample["input_output"])
+        return in_outs_cache
+
     manager = multiprocessing.Manager()
     result = manager.list()
     metadata_list = manager.list()
@@ -268,14 +280,14 @@ def lcb_check_correctness_v2(sample, generation, timeout=6, debug=False):
         args=(sample, generation, debug, result, metadata_list, timeout),
     )
     p.start()
-    p.join(timeout=(timeout + 1) * len(json.loads(sample["input_output"])["inputs"]) + 5)
+    p.join(timeout=(timeout + 1) * len(_get_in_outs()["inputs"]) + 5)
 
     detailed_results = {"all_passed": False, "test_results": [], "total_tests": 0, "passed_tests": 0}
 
     if p.is_alive():
         p.kill()
     if not result:
-        in_outs = json.loads(sample["input_output"])
+        in_outs = _get_in_outs()
         # consider that all tests failed
         result.extend([[-1 for i in range(len(in_outs["inputs"]))]])
         detailed_results["total_tests"] = len(in_outs["inputs"])
@@ -291,7 +303,7 @@ def lcb_check_correctness_v2(sample, generation, timeout=6, debug=False):
         return False, detailed_results
 
     # Create detailed test results
-    in_outs = json.loads(sample["input_output"])
+    in_outs = _get_in_outs()
     detailed_results["total_tests"] = len(result[0])
     detailed_results["test_results"] = [
         {
