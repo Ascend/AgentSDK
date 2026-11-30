@@ -13,17 +13,13 @@
 ## train配置文件命名规范
 
     训练侧只感知训推分离，不感知推理侧的配置，也不感知推理是否PD分离
-    train/msrl_conf 目录下的配置文件为摸版文件，每个模型一个配置文件，这里面的配置文件严禁修改
     需要修改的文件在train目录下，命名格式如下：
     训练引擎名称_train_异步分离或共卡（async|hybrid）_t卡数（训练卡数）_模型名称_工具名称_{扩展字段|可选}.yaml
     举例如下：
     训推分离：
-    msrl_train_async_t8_qwen25_7b_dtn_code.yaml
-    verl_train_async_t8_qwen25_7b_dtn_code.yaml
+    verl_train_async_A3_t16_qwen3_8b_math_fsdp.yaml
     训推共卡：
-    msrl_train_hybrid_t8_qwen25_7b_dtn_code.yaml
-    测试使用：比如只启动rollout推理, train mock掉
-    msrl_train_async_t8_qwen25_7b_dtn_code_dummy_train.yaml
+    verl_train_hybrid_A3_t16_qwen3_8b_math_fsdp.yaml
 
 ## base配置文件
 

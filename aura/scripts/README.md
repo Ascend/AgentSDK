@@ -11,8 +11,6 @@
 ## 训练脚本调用方法
 
 ```text
-    启动基于msrl+vllm的训练：
-    sh start_rl_with_msrl_vllm.sh
     启动基于verl+vllm的训练：
     sh start_rl_with_verl_vllm.sh
 ```
@@ -36,16 +34,7 @@
 
 ## 0 镜像准备
 
-### 0.1 支持msrl的镜像
-
-```text
-支持Qwen3：
-    agentic-rl-a2-vllm-011:4.0.1或4.0.3
-支持DeepseekV3.2：
-    agentic-rl-dpsk32-a2:5.0.1
-```
-
-### 0.2 支持verl的镜像
+### 支持verl的镜像
 
 ```text
 最新支持Qwen3.5：
@@ -69,7 +58,7 @@ train_config_name=verl_train_async_t8_qwen35_27B_single_turn
 infer_config_name=vllm_infer_i8_qwen35_27b
 
 # [resume]
-# 需要监控的启动脚本：start_rl_with_msrl_vllm.sh | start_rl_with_verl_vllm.sh
+# 需要监控的启动脚本：start_rl_with_verl_vllm.sh
 monitor_cmd=start_rl_with_verl_vllm.sh
 
 # 断点续训重试次数, 默认100次

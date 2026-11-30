@@ -23,31 +23,12 @@ third_party_dir=${root_dir}/third_party
 rm -rf ${root_dir}/tmp
 mkdir -p ${root_dir}/tmp
 
-requirements_files=(
-  "requirements_with_msrl_vllm.txt"
-  "requirements_with_verl_vllm.txt"
-)
-
-echo "support following requirements:"
-number=0
-for item in "${requirements_files[@]}"; do
-  ((number++))
-  echo "    ${number}. ${item}"
-done
-
-requirements_no=2
-
-if [[ $# -gt 0 ]]; then
-    requirements_no=$1
-fi
-
-if [[ ${requirements_no} -lt 1 || ${requirements_no} -gt ${number} ]]; then
-    echo "invalid choice: ${requirements_no}"
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != 2 ) ]]; then
+    echo "Usage: $0 [2] (veRL dependencies)"
     exit 1
 fi
 
-index=$((requirements_no-1))
-requirements_file=${requirements_files[${index}]}
+requirements_file="requirements_with_verl_vllm.txt"
 
 echo "selected: ${requirements_file}"
 

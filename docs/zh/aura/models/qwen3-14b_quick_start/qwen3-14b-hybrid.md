@@ -137,7 +137,7 @@ train_config_name=verl_train_hybrid_A2_t8_qwen3_14b_math_fsdp
 
 # [resume]
 # 启动断点续训相关参数
-# 需要监控的启动脚本：start_rl_with_msrl_vllm.sh | start_rl_with_verl_vllm.sh
+# 需要监控的启动脚本：start_rl_with_verl_vllm.sh
 monitor_cmd=start_rl_with_verl_vllm.sh
 
 # 断点续训重试次数, 默认100次

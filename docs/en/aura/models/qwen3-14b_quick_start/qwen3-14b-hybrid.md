@@ -135,7 +135,7 @@ train_config_name=verl_train_hybrid_A2_t8_qwen3_14b_math_fsdp
 
 # [resume]
 # Parameters for starting training resumption
-# Startup script to monitor: start_rl_with_msrl_vllm.sh | start_rl_with_verl_vllm.sh
+# Startup script to monitor: start_rl_with_verl_vllm.sh
 monitor_cmd=start_rl_with_verl_vllm.sh
 
 # Number of retries for training resumption, default: 100
