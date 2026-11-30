@@ -6,6 +6,14 @@ defaults:
 replay:
   replay_ratio: 0.0
 
+config_validation:
+  strict: true
+  show_config_summary: true
+  show_default_warnings: true
+  report_path: null
+  max_io_workers: 8
+  io_timeout: 30.0
+
 trainer:
   use_legacy_worker_impl: disable
 

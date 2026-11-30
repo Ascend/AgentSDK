@@ -70,6 +70,9 @@ echo "======================================"
  pyyaml==6.0.0 \
  prometheus_client==0.25.0
  echo "[INFO] >>>>>>>>>>> finish install python packages >>>>>>>>>>>"
+ # Hydra provenance integration reads real VERL configs without importing its runtime.
+ # Avoid downloading GPU/NPU dependencies into the CPU-only UT environment.
+ pip3 install --no-deps verl==0.8.0
  mkdir -p $THIRD_PARTY_DIR
  cd $THIRD_PARTY_DIR
  git clone https://gitee.com/mirrors/rLLM rllm

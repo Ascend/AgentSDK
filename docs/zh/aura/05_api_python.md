@@ -362,7 +362,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 
 | 参数名               | 说明                                                                 |
 |-------------------|--------------------------------------------------------------------|
-| work_mode         | 工作模式。可以设置为hybrid（共卡模式）或者设置为one_step_off（全异步分离模式），需与hosts.conf的设置一致 |
+| work_mode | hybrid（共卡）、one_step_off（一步延迟分离）、fully_async（全异步分离）；必须与所选训练YAML中各实例的work_mode匹配 |
 | train_config_name | 训练yaml配置文件名                                                        |
 | infer_config_name | 推理yaml配置文件名。共卡模式该配置不生效                                             |
 | monitor_cmd       | 启动脚本名。需要监控的启动脚本，用于区分训练后端（verl和msrl）                                |
@@ -436,6 +436,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | decode_instance_count  | int | decode实例数量            | 应为非负整数，PD混部时需配置为0                     |
 | tensor_parallel_size   | int | prefill/decode 张量并行大小 | 应为大于0的整数                              |
 | data_parallel_size     | int | prefill/decode 数据并行大小 | 应为大于0的整数                              |
+| npu_num_per_node | int | 本服务分配的逻辑卡数 | 可选正整数，不接受bool；未配置时沿用型号默认值。只指定卡数，不隔离设备；须与实际可见设备及TP/DP拓扑匹配 |
 
 #### 推理性能配置
 
@@ -458,10 +459,89 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | vllm_ascend_enable_flashcomm1  | int  | 是否开启flash comm1算法      | 0关闭，1开启                      |
 | tool_call_enable               | bool | 是否开启tool call支持        | 默认值为false                    |
 | use_vllm_opt                   | bool | 是否使用优化版vLLM            | 默认值为false                    |
+| enforce_eager | bool | 使用vLLM原生eager参数 | 必须为YAML布尔值；true时要求use_vllm_opt=false；PD prefill保留上游默认eager行为 |
 
 ---
 
 ### 训练配置参数（verl后端）
+
+#### 启动阶段校验约束
+
+以下约束以Hydra合并后的配置为准：表中的`verl_conf.*`对应训练实例的`executor_kwargs.train_config.*`，
+`rollout_config.*`对应`executor_kwargs.rollout_config.*`。不能用修改配置文件名代替修改实际参数。
+
+启动流程、校验选项、默认值提示及错误报告的使用方法见[全参数校验与配置守卫使用指南](04_user_guide/08_config_validation.md)。
+
+| 配置项 | 约束 | 不满足时的处理 |
+|--------|------|----------------|
+| `base.conf.work_mode` / `train_instances.*.executor_kwargs.work_mode` | Shell导出的`WORK_MODE`必须与各实例匹配；`dummy_train`仅可配合`one_step_off`用于控制器/纯Rollout测试 | 启动错误，防止跳过必要的外部推理集群或选择错误训练流程 |
+| 实际启动后端 / `executor_kwargs.train_engine` | 正式VERL启动脚本要求实例的train_engine=verl；直接Python启动时如提供RL_TRAIN_BACKEND，也需与YAML匹配 | 后端选择冲突，启动前报错 |
+| `verl_conf.actor_rollout_ref.hybrid_engine` | 解析后字段存在时，VERL hybrid必须为布尔值true；one_step_off/fully_async必须为布尔值false；未覆盖时使用原生默认值 | 模式结构冲突，启动前报错 |
+| hybrid中的分离模式专属字段 | 已知不会生效的字段见下表；共享模板可以保留，但不能据此控制hybrid训练 | WARNING并说明替代字段，不静默修改YAML，也不阻断合法共享模板 |
+
+直接调用Python入口且未提供`WORK_MODE`时，不会擅自读取另一个`base.conf`：按YAML选择模式并检查内部兼容性。
+当前内置注册表中，VERL支持上述四种实例模式，MindSpeed-RL不注册fully_async；不支持的后端/模式组合会提前报错。
+如果需要复现Shell部署行为，应传入相同的`WORK_MODE`。启动路由或`hybrid_engine`结构冲突不受`strict=false`放行；
+常规参数规则由下述`config_validation.strict`控制。
+
+守卫对`one_step_off`和`fully_async`提供数值、来源、跨配置一致性、路径及验证容量检查，分别使用各自的步数规则；
+hybrid执行通用VERL参数、模式兼容性和默认值提示，数据集与内部并行拓扑仍由原生VERL检查。
+Fully Async入口还会在创建SampleQueue或启动rollout前执行预检，实际模式随训练配置传到共享TaskRunner，
+不会因复用训练器而误套one_step_off规则。其他后端复用启动路由检查，不代表已覆盖其全部参数。
+
+| hybrid中不生效的字段 | 应使用的hybrid配置 |
+|----------------------|-------------------|
+| `extras.data_loader.train_data_path` / `test_data_path` | `data.train_files` / `data.val_files` |
+| `extras.data_loader.train_iters`、`rollout.total_rollout_steps` | `trainer.total_training_steps` / `trainer.total_epochs` |
+| `extras.validate_num_samples` | `data.val_max_samples` |
+| `rollout.test_freq` | `trainer.test_freq` |
+| `rollout_config.train_tensor_parallel_size` / `infer_tensor_parallel_size` / `infer_expert_parallel_size` | `actor_rollout_ref.rollout`中的原生拓扑配置 |
+| `rollout_config.train_iters` / `use_on_policy` / `enable_version_control` / `hybrid_batch_num` / `wait_available_weight_timeout` | 删除分离控制器选项，使用原生rollout/trainer配置 |
+
+这些警告不把`extras.agent_service`、`extras.infer_service`、`extras.traj_output_path`判为冗余：hybrid实际仍会使用这些共享字段。
+
+#### verl_conf 步数与异步配置
+
+| 参数名 | 类型 | 说明 | 约束 |
+|--------|------|------|------|
+| total_train_steps | int | 分离训练有效步数 | one_step_off和fully_async要求正整数，不接受bool；是共享分离训练器的停止预算 |
+| rollout.nnodes / n_gpus_per_node | int | 分离rollout节点/卡数 | 正整数，分别与trainer同名值一致 |
+| rollout.n | int | 每个提示词的采样数 | 正整数，与actor_rollout_ref.rollout.n及rollout_config.n_samples_per_prompt一致 |
+| rollout.total_rollout_steps | int | 声明的rollout步数 | 正整数；one_step_off建议等于total_train_steps，不等时WARNING。该字段不是当前分离生产循环的实际停止条件，实际使用rollout_config.train_iters |
+| rollout.test_freq | int | 分离rollout测试频率 | 不单独强制配置test_data_path；测试数据未提供时跳过验证数据构建，hybrid使用trainer.test_freq |
+| async_training.trigger_parameter_sync_step | int | 权重同步触发间隔 | one_step_off和fully_async要求正整数，不接受bool |
+| async_training.staleness_threshold | number | 陈旧度阈值 | one_step_off和fully_async要求0到1之间的有限数，包含边界，不接受bool |
+| async_training.require_batches | int | 预取批次数 | one_step_off和fully_async要求正整数，不接受bool |
+| async_training.partial_rollout | bool | 部分rollout开关 | one_step_off和fully_async要求布尔值 |
+| async_training.use_trainer_do_validate | bool | 训练侧验证开关 | 要求布尔值；为true时需配置非空data.val_files；trainer.test_freq>0也要求该验证数据 |
+
+Fully Async额外按实际SampleQueue消费路径执行以下检查，不要求生产轮数与训练步数一一对应：
+
+| 配置项 | Fully Async约束 |
+|--------|-----------------|
+| actor_rollout_ref.actor.ppo_mini_batch_size | 正整数，不接受bool；每个训练步消费required_samples=ppo_mini_batch_size×require_batches个prompt组，每组含rollout.n条轨迹 |
+| 自动注入的max_required_samples | int(required_samples×(1+staleness_threshold)×trigger_parameter_sync_step)；须能有限计算且不小于required_samples×trigger_parameter_sync_step，避免反压早于下一次权重发布 |
+| extras.data_loader.train_iters / rollout_config.train_iters | 均为正整数且相等，控制prompt调度和rollout生产；可以不同于total_train_steps |
+| extras.data_loader.global_batch_size / rollout_config.hybrid_batch_num | 均为正整数，不接受bool；分别控制每批prompt数量和每次rollout合并的批次数，避免空批或生产循环不推进 |
+| 生产容量与消费预算 | train_iters×extras.data_loader.global_batch_size不得小于total_train_steps×required_samples；该条件仅检查无过滤时的生产上限，不保证实际数据质量或过滤后数量 |
+| trainer.total_training_steps / trainer.total_epochs | 前者如非null，应与total_train_steps相等；后者须为正整数，并提示实际停止由total_train_steps控制 |
+| FSDP/FSDP2流式batch | 使用required_samples×rollout.n检查实际消费批次，PPO mini-batch和消费批次均须能被actor数据并行度整除；数据并行度=总训练卡数/ulysses_sequence_parallel_size，后者须为正整数且整除总卡数 |
+
+`calculate_log_probs=true`、`use_rollout_log_probs=true`和`use_remove_padding=true`的固定值守卫仍只适用于one_step_off；
+Fully Async不因复用同一个训练器而继承这些固定值限制，具体组合仍需配套运行时验证。
+
+#### verl_conf.config_validation 配置
+
+| 参数名 | 类型 | 说明 | 约束 |
+|--------|------|------|------|
+| strict | bool | 常规校验错误是否阻止启动 | 默认true；false保留ERROR记录但不因普通参数规则抛错，不放行启动模式结构冲突 |
+| show_config_summary | bool | 输出配置摘要 | 默认true，必须为YAML布尔值 |
+| show_default_warnings | bool | 输出继承VERL默认值的提示 | 默认true；false仅关闭默认值提示，不隐藏模式冗余警告或其他校验结果 |
+| report_path | str/null | JSON报告路径 | 默认null；配置字符串时必须非空 |
+| max_io_workers | int | 启动文件检查并发数 | 默认8，必须为正整数，不接受bool |
+| io_timeout | number | 整批启动I/O规则的等待上限，单位秒 | 默认30；必须为有限正数，不接受bool，且不超过threading.TIMEOUT_MAX；包含排队时间，不是每条规则分别计时 |
+
+报告行为、严格模式环境变量和 I/O 超时处理见[全参数校验与配置守卫使用指南](04_user_guide/08_config_validation.md)。
 
 #### verl_conf.extras 配置
 
@@ -469,22 +549,33 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 |---------------|-----|--------------|---------------------------|
 | agent_service | str | 依赖的Agent服务名称 | 应与agent_instances中的name对应 |
 | infer_service | str | 依赖的推理服务名称    | 应与infer_instances中的name对应 |
+| delta | int | 保留权重版本间隔 | one_step_off要求正整数，不接受bool |
+| update_weights_interval | int | 权重更新间隔 | one_step_off要求正整数，不接受bool |
+| validate_num_samples | int | 分离模式验证采样数 | 非负整数；明确提供验证集时必须>0；未提供验证集时允许为0。超过可识别索引容量只警告，实际取min(请求数,容量)；不能确认过滤后容量时警告 |
+| max_queue_size | int | 分离模式队列容量 | 正整数且不小于data.train_batch_size，防止取不到完整训练批次 |
+| weight_save_dir | str | 发布权重目录 | 由训练保存流程自动创建，无需预建；目录创建及写入错误由运行时保存流程报告 |
+| data_loader.train_data_path | str | 分离模式训练数据源 | one_step_off和fully_async要求可读非空文件/目录，或完整可读非空packed bin/idx前缀；hybrid不使用此数据源 |
+| data_loader.test_data_path | str/null | 分离模式测试数据源 | null或空字符串表示不构建验证数据；明确提供时，无论test_freq取值都需满足与训练前缀相同的文件要求 |
+| data_loader.dataset_additional_keys | list[str] | 附加数据字段 | packed前缀须包含input_ids、attention_mask及指定字段的bin/idx文件；与rollout_config同名值保持一致 |
+| data_loader.train_iters | int | 分离模式生产者步数 | 正整数且等于total_train_steps，与rollout_config.train_iters一致 |
+| data_loader.global_batch_size | int | 分离模式数据批次 | 与rollout_config.global_batch_size一致 |
+| data_loader.max_prompt_length | int/null | packed验证加载器的可选扩展过滤长度 | 容量守卫同时兼容此扩展项；不能仅据索引原始条数确认过滤后容量 |
 
 #### verl_conf.algorithm 配置
 
 | 参数名             | 类型    | 说明     | 约束                          |
 |-----------------|-------|--------|-----------------------------|
-| adv_estimator   | str   | 优势评估器  | 可选值为"grpo"或"gae"，默认值为"grpo" |
+| adv_estimator | str | 优势评估器 | 当前one_step_off守卫支持gae、gdpo、grpo、reinforce_with_advantage、remax |
 | kl_ctrl.kl_coef | float | KL散度系数 | 应为大于0的浮点数，默认值为0.001         |
 
 #### verl_conf.data 配置
 
 | 参数名                     | 类型   | 说明                         | 约束                                                                    |
 |-------------------------|------|----------------------------|-----------------------------------------------------------------------|
-| train_files             | str  | 训练数据文件路径                   | 路径必须存在，支持 `.parquet`格式                                                |
-| val_files               | str  | 验证数据文件路径                   | 路径必须存在，支持 `.parquet`格式                                                |
-| train_batch_size        | int  | 训练批次大小                     | 应为大于0的整数，默认值为16                                                       |
-| max_prompt_length       | int  | 最大提示词长度                    | 应为大于0的整数，默认值为2048                                                     |
+| train_files | str | 训练数据文件路径 | hybrid由原生数据加载器读取，需为有效的Parquet路径；one_step_off的数据源使用extras.data_loader.train_data_path |
+| val_files | str | 验证数据文件路径 | 启用训练侧验证时应配置非空验证数据；实际可读性由后端数据加载器检查 |
+| train_batch_size | int | 训练批次大小 | 正整数，不接受bool；当前Ascend VERL守卫要求(train_batch_size×actor_rollout_ref.rollout.n)能被总NPU数整除 |
+| max_prompt_length | int | 最大提示词长度 | 应为正整数，默认值为2048；设置时容量守卫提示索引原始条数不能证明过滤后的验证集容量 |
 | max_response_length     | int  | 最大响应长度                     | 应为大于0的整数，默认值为2048                                                     |
 | filter_overlong_prompts | bool | 是否过滤超过max_prompt_length的样本 | 默认值为True                                                              |
 | truncation              | str  | 截断方式                       | 默认值为"error"。verl 默认仅支持 "error" 模式，其他截断方式（left、right、middle）需自定义数据集类实现 |
@@ -494,7 +585,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | 参数名                           | 类型   | 说明                                      | 约束               |
 |-------------------------------|------|-----------------------------------------|------------------|
 | path                          | str  | 模型权重路径                                  | 路径必须存在且包含完整的模型文件 |
-| use_remove_padding            | bool | 是否在训练时"移除 padding token，只对真实 token 做计算" | 默认值为False        |
+| use_remove_padding | bool | 是否在训练时"移除 padding token，只对真实 token 做计算" | one_step_off要求布尔值true；hybrid不强制为true，交由VERL按实际配置处理 |
 | enable_gradient_checkpointing | bool | 用"以计算换显存"的方式，减少训练时的显存占用                 | 默认值为True         |
 
 > **enable_gradient_checkpointing 参数说明**：
@@ -520,7 +611,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 
 | 参数名                          | 类型    | 说明                              | 约束                                                        |
 |------------------------------|-------|---------------------------------|-----------------------------------------------------------|
-| strategy                     | str   | 训练分布式策略                         | 可选值为"megatron"、"fsdp"、"fsdp2"、"veomni"，默认值为"megatron"     |
+| strategy | str | 训练分布式策略 | 当前Ascend VERL守卫支持megatron、fsdp、fsdp2 |
 | optim.lr                     | float | 学习率                             | 应为大于0的浮点数，默认值为5e-7                                        |
 | entropy_coeff                | float | 熵正则化系数，控制模型"要不要多探索"             | 应为非负数，默认值为0.001                                           |
 | ppo_mini_batch_size          | int   | 每次 PPO 更新时，用多少样本做一次梯度更新         | 应为大于0的整数，默认值为2                                            |
@@ -528,6 +619,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | use_kl_loss                  | bool  | 是否把 KL loss 添加到 loss 里作为惩罚项     | 默认值为True，与 use_kl_in_reward 互斥使用                          |
 | kl_loss_coef                 | float | KL loss的系数                      | 应为0与1之间的浮点数，默认值为0.001                                     |
 | kl_loss_type                 | str   | KL loss计算方式                     | 可选值为"kl"、"abs"、"mse"、"low_var_kl"、"full"，默认值为"low_var_kl" |
+| use_rollout_log_probs | bool | 复用推理返回的log-prob | one_step_off要求true；hybrid允许false并由VERL重算，不作全模式固定值限制 |
 
 #### verl_conf.actor_rollout_ref.actor.megatron 配置
 
@@ -547,11 +639,15 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | agent.agent_loop_manager_class    | str   | Agent循环管理器类路径                                                              | 应为有效的Python类路径      |
 | log_prob_micro_batch_size_per_gpu | int   | 每张卡处理micro_batch_size的个数                                                   | 应为大于0的整数，默认值为2      |
 | enable_chunked_prefill            | bool  | 是否把"prompt 预填充（prefill）阶段"拆成多个 chunk 来执行，开启时，对于长prompt，可有效减少KV cache 的显存占用 | 默认值为False           |
-| tensor_model_parallel_size        | int   | 张量并行大小                                                                     | 应为大于0的整数，默认值为4      |
-| name                              | str   | 推理引擎名称                                                                     | 默认值为"vllm"          |
+| tensor_model_parallel_size | int | 张量并行大小 | 正整数且为2的幂（包含1），不接受bool；one_step_off需满足TP×DP=trainer.n_gpus_per_node×trainer.nnodes |
+| name | str | 推理引擎名称 | 当前Ascend VERL守卫要求vllm |
 | gpu_memory_utilization            | float | rollout 推理引擎（比如vllm）允许占用的 GPU 显存比例上限                                       | 应为0到1之间的浮点数，默认值为0.6 |
-| n                                 | int   | 每个 prompt 生成多少条候选 response                                                 | 应为大于0的整数，默认值为2      |
+| n | int | 每个 prompt 生成多少条候选 response | 正整数，不接受bool；one_step_off中须与verl_conf.rollout.n、rollout_config.n_samples_per_prompt一致 |
 | do_sample                         | bool  | 是否进行采样                                                                     | 默认值为False           |
+| mode | str | rollout执行方式 | one_step_off要求async；hybrid沿用原生VERL选择 |
+| calculate_log_probs | bool | 推理时计算log-prob | one_step_off要求true；hybrid不强制true |
+| data_parallel_size | int | rollout数据并行数 | one_step_off要求正整数且TP×DP等于训练总NPU数；hybrid拓扑由原生VERL推导 |
+| temperature | float | 采样温度 | 若仍继承VERL默认值，且任务名称含独立math/code关键词，则输出调优警告；不强制固定温度 |
 
 #### verl_conf.actor_rollout_ref.ref 配置
 
@@ -566,16 +662,17 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | 参数名              | 类型   | 说明                                                                   | 约束                              |
 |------------------|------|----------------------------------------------------------------------|---------------------------------|
 | val_before_train | bool | 是否在训练前进行验证，测量"初始模型水平"，用于判断训练是否真的有效                                   | 默认值为False                       |
-| device           | str  | 训练设备                                                                 | 可选值为"npu"、"gpu"、"cpu"，默认值为"npu" |
+| device | str | 训练设备 | 当前one_step_off/hybrid的Ascend VERL守卫要求npu |
 | critic_warmup    | int  | Actor 更新延迟开关。只有当当前 global step 大于等于 critic_warmup 时，才会执行 Actor 模型的更新 | 应为非负整数，默认值为0                    |
 | project_name     | str  | 项目名称                                                                 | 用于标识训练项目                        |
 | experiment_name  | str  | 实验名称                                                                 | 用于标识训练实验                        |
-| n_gpus_per_node  | int  | 每个节点的GPU/NPU数量                                                       | 应为大于0的整数，默认值为8                  |
-| nnodes           | int  | 节点数量                                                                 | 应为大于0的整数，默认值为1                  |
+| n_gpus_per_node | int | 每个节点的GPU/NPU数量 | 正整数，不接受bool；one_step_off须与verl_conf.rollout.n_gpus_per_node一致 |
+| nnodes | int | 节点数量 | 正整数，不接受bool；one_step_off须与verl_conf.rollout.nnodes一致 |
 | save_freq        | int  | 每隔多少 step 保存一次 checkpoint                                            | 应为-1或大于0的整数，-1表示不保存，默认值为-1      |
 | test_freq        | int  | 每隔多少 step 做一次评估（evaluation）                                          | 应为-1或大于0的整数，-1表示不进行测试，默认值为-1    |
-| total_epochs     | int  | 整个训练数据集要完整跑多少轮                                                       | 应为大于0的整数，默认值为1                  |
+| total_epochs | int | 整个训练数据集要完整跑多少轮 | 正整数；hybrid按原生VERL流程使用。one_step_off实际按total_train_steps停止，不要求epoch数等于步数 |
 | logger           | list | 日志记录器                                                                | 可包含"console"、"tensorboard"等     |
+| total_training_steps | int/null | 原生训练步数预算 | one_step_off显式设置时必须为正整数且等于total_train_steps；未设置或为null时由Aura按total_train_steps设置优化器预算 |
 
 ---
 
@@ -587,7 +684,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 |--------------------------------|------|-------------|--------------------------------------|
 | name                           | str  | 训练服务名称      | 必须唯一，建议使用有意义的命名                      |
 | executor_num                   | int  | 执行器数量       | 应为大于0的整数，默认值为1                       |
-| executor_kwargs.cluster_mode   | str  | 集群模式        | 可选值为"hybrid"（共卡）、"one_step_off"（分离）  |
+| executor_kwargs.work_mode | str | 集群模式 | hybrid、one_step_off、fully_async或控制器测试用dummy_train；须与启动模式兼容，见启动阶段校验约束 |
 | executor_kwargs.train_engine   | str  | 训练引擎        | 可选值为"mindspeed_rl"、"verl"等，默认为"verl" |
 | executor_kwargs.train_config   | dict | 训练配置        | 应引用verl_conf配置                       |
 | executor_kwargs.rollout_config | dict | Rollout配置   | 默认为空字典                               |
@@ -596,6 +693,25 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | resource_info                  | list | 整个训练服务的资源描述 | 默认为空列表                               |
 
 ---
+
+#### train_instances.executor_kwargs.rollout_config 配置
+
+下表约束适用于one_step_off；hybrid不使用分离控制器的生产步数和外部TP参数。
+
+| 参数名 | 类型 | 说明 | 约束 |
+|--------|------|------|------|
+| n_samples_per_prompt | int | 分离采样数 | 与train_config.actor_rollout_ref.rollout.n完全一致 |
+| tokenizer_name_or_path | str | 采样器模型路径 | 与train_config.actor_rollout_ref.model.path完全一致 |
+| llm_tokenizer_path | str | LLM分词器目录 | 已存在的目录，且包含tokenizer_config.json |
+| dataset_additional_keys | list[str] | 附加数据字段 | 与train_config.extras.data_loader.dataset_additional_keys完全一致 |
+| global_batch_size | int | 分离全局批次 | 与train_config.extras.data_loader.global_batch_size完全一致 |
+| train_iters | int | 生产循环预算 | 正整数，且等于train_config.total_train_steps和extras.data_loader.train_iters |
+| train_tensor_parallel_size | int | 训练侧rollout TP | 正整数，且与actor_rollout_ref.rollout.tensor_model_parallel_size一致；FSDP分片不等于训练模型TP |
+| infer_tensor_parallel_size | int | 外部推理TP | 正整数；无需等于训练侧rollout TP。Dense Qwen3还需满足注意力头数可被TP整除，且KV头数可被TP整除或TP可被KV头数整除 |
+| infer_expert_parallel_size | int | 消费端并行参数 | 正整数；不能通过令它等于训练TP来代替外部推理拓扑检查 |
+
+上述重复字段按值及类型比较；其他架构的外部TP兼容性会提示需要按实际模型确认。
+参数校验不能替代显存、卡数隔离、通信、软件版本及真实权重加载测试。
 
 ### Agent实例配置
 

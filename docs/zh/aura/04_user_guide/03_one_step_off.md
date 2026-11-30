@@ -45,6 +45,8 @@ Agent SDK 的训推分离采用两层设计：
 
 ## 使用方法
 
+启动阶段的参数检查及错误报告参见[全参数校验与配置守卫使用指南](08_config_validation.md)。
+
 ### 步骤 1：修改 hosts.conf
 
 文件路径：`configs/hosts.conf`
@@ -165,7 +167,7 @@ verl_conf:
 - `enable_expert_parallel`：是否开启专家并行（来自推理 YAML）
 
 > [!NOTE]
-> 此自动替换机制依赖**共享文件系统**：推理集群将配置写入共享存储的临时文件，训练主节点读取后通过 sed 替换训练 YAML，其他训练节点通过共享文件系统读取修改后的配置。仅训练主节点执行替换操作，避免多节点并发修改冲突。
+> 此自动替换机制依赖**共享文件系统**：推理集群将配置写入共享存储的临时文件，训练主节点读取后结构化更新训练 YAML，其他训练节点通过共享文件系统读取修改后的配置。仅训练主节点执行替换操作，避免多节点并发修改冲突。
 
 配置时填入默认值即可：
 
@@ -229,6 +231,13 @@ gpu_memory_utilization: 0.6
 
 例如：`tensor_parallel_size=8, data_parallel_size=2`，则推理需要 16 卡，在Atlas 900 A3 SuperPoD超节点（16 × 64 GB）上需要 1 个节点。
 
+#### 4.4 可选运行参数
+
+| 参数 | 默认值 | 约束 |
+|------|--------|------|
+| `npu_num_per_node` | A2 为 8，A3 为 16 | 正整数，须与服务可见设备数量匹配；不负责隔离设备 |
+| `enforce_eager` | `false` | 布尔值，为 `true` 时传递 vLLM 原生 `--enforce-eager`，不能同时启用 `use_vllm_opt` |
+
 ### 步骤 5：启动训练
 
 ```bash
@@ -276,7 +285,7 @@ bash scripts/start_rl_with_verl_vllm.sh
 
 1. 推理集群启动时，[write_infer_server_list()](../../../../aura/scripts/infer/vllm/parse_infer_config.sh) 和 [write_infer_parallel_size()](../../../../aura/scripts/infer/vllm/parse_infer_config.sh) 将服务地址和并行度写入共享存储的临时文件
 2. 训练集群启动时，[get_infer_server_config()](../../../../aura/scripts/train/start_verl_train_cluster.sh) 读取临时文件
-3. [replace_infer_server_config()](../../../../aura/scripts/train/start_verl_train_cluster.sh) 用 sed 替换训练 YAML 中的 `chat_server`、`prefill_server_list`、`decode_server_list`、`tensor_parallel_size`、`data_parallel_size`、`enable_expert_parallel`（仅训练主节点执行替换，依赖共享文件系统）
+3. [replace_infer_server_config()](../../../../aura/scripts/train/start_verl_train_cluster.sh) 调用 `update_infer_server_config.py`，仅更新训练 YAML 的 `infer_instances.*.executor_kwargs.engine_kwargs` 中的 `chat_server`、`prefill_server_list`、`decode_server_list`、`tensor_parallel_size`、`data_parallel_size`、`enable_expert_parallel`（仅训练主节点执行替换，依赖共享文件系统）
 
 ## 常见问题
 
@@ -288,7 +297,7 @@ bash scripts/start_rl_with_verl_vllm.sh
 2. 推理节点的卡数是否满足 `tensor_parallel_size × data_parallel_size` 的要求
 3. 推理节点是否可以访问共享存储（权重文件路径）
 
-### Q2：如何确认系统正确识别为分离模
+### Q2：如何确认系统正确识别为分离模式？
 
 启动日志中会打印以下信息：
 
@@ -300,7 +309,7 @@ bash scripts/start_rl_with_verl_vllm.sh
 
 如果节点类型显示不正确，请检查 `hosts.conf` 和 `base.conf` 是否配置正确。
 
-### Q3：训练集群等待推理集群就绪超时怎么办
+### Q3：训练集群等待推理集群就绪超时怎么办？
 
 分离模式下训练集群会等待推理集群启动完成后才开始训练。如果推理集群启动较慢，训练日志中会持续打印：
 

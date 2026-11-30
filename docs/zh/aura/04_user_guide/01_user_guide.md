@@ -316,6 +316,7 @@ AGENTS_MAPPING.append({
 - 训推全异步分离模式（Fully Async 策略）：[04_fully_async.md](04_fully_async.md)
 - 混合批次调度（Mixed Batch Scheduling）：[05_mixed_batch.md](05_mixed_batch.md)
 - 自定义 Agent 接入指南：[06_custom_agent.md](06_custom_agent.md)
+- 全参数校验与配置守卫：[08_config_validation.md](08_config_validation.md)
 
 ---
 
