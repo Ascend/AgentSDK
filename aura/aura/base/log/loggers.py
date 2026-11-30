@@ -18,8 +18,12 @@
 import logging
 import os
 
-import torch
-import torch.distributed as dist
+
+def _get_distributed_backend():
+    """Load torch.distributed only when rank-aware logging is requested."""
+    import torch.distributed as dist
+
+    return dist
 
 
 def generate_iteration_msg(ori_msg, iteration, steps):
@@ -61,7 +65,8 @@ class Loggers(object):
         self.logger.propagate = False
 
     def format_info(self, msg, iteration=None, steps=None):
-        if torch.distributed.is_initialized():
+        dist = _get_distributed_backend()
+        if dist.is_initialized():
             if int(os.getenv("RANK", dist.get_rank())) == int(os.getenv("WORLD_SIZE", dist.get_world_size())) - 1:
                 format_msg = handle_msg(msg, iteration, steps)
                 self.logger.info(format_msg)
