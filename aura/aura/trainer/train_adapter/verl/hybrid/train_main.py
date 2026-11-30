@@ -16,6 +16,72 @@ from aura.base.log.loggers import Loggers
 logger = Loggers(__name__).get_logger()
 
 
+def _validate_hybrid_config(config) -> None:
+    """Validate common VERL settings once before hybrid workers are constructed."""
+    from aura.trainer.config_validation.startup import (
+        HYBRID_TASK_RUNNER_SCOPES,
+        HYBRID_TASK_RUNNER_STAGE,
+        take_dispatched_report_run_id,
+        take_dispatched_source_map,
+        take_dispatched_work_mode,
+        validate_startup_config,
+    )
+
+    source_map = take_dispatched_source_map(config)
+    run_id = take_dispatched_report_run_id(config)
+    if take_dispatched_work_mode(config, default="hybrid") != "hybrid":
+        raise ValueError("HybridTaskRunner requires hybrid work_mode")
+    validate_startup_config(
+        config,
+        work_mode="hybrid",
+        scopes=HYBRID_TASK_RUNNER_SCOPES,
+        source_map=source_map,
+        logger=logger,
+        stage=HYBRID_TASK_RUNNER_STAGE,
+        run_id=run_id,
+    )
+
+
+def _shutdown_trainer_rollout_servers(trainer) -> None:
+    """Gracefully release rollout engine processes and IPC resources."""
+    rollout_manager = getattr(trainer, "async_rollout_manager", None)
+    shutdown_servers = getattr(rollout_manager, "shutdown_servers", None)
+    if not callable(shutdown_servers):
+        return
+
+    try:
+        shutdown_servers()
+    except Exception as exc:  # Cleanup must not replace a training result.
+        logger.warning("Failed to shut down rollout servers: %s", exc)
+
+
+def _shutdown_trainer_dataloaders(trainer) -> None:
+    """Stop persistent DataLoader workers before the Ray actor exits.
+
+    PyTorch keeps an iterator on a DataLoader when persistent workers are
+    enabled.  If the Ray actor is stopped while that iterator is still alive,
+    its atexit callback reports the already-terminated worker as an error.
+    Explicit shutdown also makes the normal and exceptional exit paths behave
+    consistently.
+    """
+    for name in ("train_dataloader", "val_dataloader"):
+        dataloader = getattr(trainer, name, None)
+        iterator = getattr(dataloader, "_iterator", None)
+        shutdown_workers = getattr(iterator, "_shutdown_workers", None)
+        if not callable(shutdown_workers):
+            continue
+
+        try:
+            shutdown_workers()
+        except Exception as exc:  # Cleanup must not replace a training result.
+            logger.warning("Failed to shut down %s workers: %s", name, exc)
+        finally:
+            try:
+                dataloader._iterator = None
+            except Exception as exc:
+                logger.warning("Failed to clear %s iterator: %s", name, exc)
+
+
 @ray.remote
 class HybridTaskRunner(TaskRunner):
     """Ray remote task runner for hybrid PPO training with agent loop support."""
@@ -26,6 +92,8 @@ class HybridTaskRunner(TaskRunner):
         Args:
             config: OmegaConf configuration object for the training run.
         """
+        _validate_hybrid_config(config)
+
         from omegaconf import OmegaConf
 
         from verl.utils.fs import copy_to_local
@@ -100,11 +168,15 @@ class HybridTaskRunner(TaskRunner):
             collate_fn=collate_fn,
             train_sampler=train_sampler,
         )
-        # Initialize the workers of the trainer.
-        trainer.init_workers()
+        try:
+            # Initialize the workers of the trainer.
+            trainer.init_workers()
 
-        # Start the training process.
-        trainer.fit()
+            # Start the training process.
+            trainer.fit()
+        finally:
+            _shutdown_trainer_rollout_servers(trainer)
+            _shutdown_trainer_dataloaders(trainer)
 
 
 @ray.remote

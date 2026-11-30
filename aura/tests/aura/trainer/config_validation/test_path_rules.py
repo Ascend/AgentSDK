@@ -21,38 +21,8 @@ from pathlib import Path
 import pytest
 from omegaconf import OmegaConf
 
-from aura.trainer.config_validation import ValidationContext
-from aura.trainer.config_validation.models import ValidationReport
-from aura.trainer.config_validation.registry import RuleRegistry
-from aura.trainer.config_validation.rules.paths import build_path_rules
-from aura.trainer.config_validation.rules.parallelism import build_parallelism_rules
+from aura.trainer.config_validation import ConfigValidator, ValidationContext, build_default_registry
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register_many(build_path_rules())
-    registry.register_many(build_parallelism_rules())
-    return registry
 
 def make_valid_configs(tmp_path: Path):
     model_path = tmp_path / "model"
@@ -99,6 +69,14 @@ def validate(tmp_path, train_config=None, rollout_config=None, work_mode="one_st
         source_map=source_map or {},
     )
     return ConfigValidator(build_default_registry()).validate(context, scopes={"paths"})
+
+
+def test_default_registry_contains_concurrent_path_rules():
+    rules = build_default_registry().get_rules({"paths"})
+
+    assert len(rules) == 6
+    assert "paths.weight_save_dir" not in {rule.rule_id for rule in rules}
+    assert all(rule.io_bound for rule in rules)
 
 
 def test_valid_filesystem_configuration_passes(tmp_path):

@@ -2,37 +2,11 @@
 import pytest
 from omegaconf import OmegaConf
 
-from aura.trainer.config_validation import ValidationContext
+from aura.trainer.config_validation import ConfigValidator, ValidationContext, build_default_registry
 from aura.trainer.config_validation.models import ConfigValidationError, Severity
 from aura.trainer.config_validation.registry import RuleRegistry
 from aura.trainer.config_validation.rules.step_budget import OneStepOffStepBudgetRule
-from aura.trainer.config_validation.models import ValidationReport
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register(OneStepOffStepBudgetRule())
-    return registry
 
 def validate(total=3, epochs=1000, data_iters=3, rollout_iters=3, declared=3,
              trainer_steps=None, mode="one_step_off"):
@@ -112,3 +86,8 @@ def test_missing_budgets_are_reported():
         "train_config.extras.data_loader.train_iters", "rollout_config.train_iters",
         "train_config.rollout.total_rollout_steps",
     }
+
+
+def test_complete_rule_finishes_within_non_io_budget():
+    report = validate()
+    assert report.duration_ms <= 1000

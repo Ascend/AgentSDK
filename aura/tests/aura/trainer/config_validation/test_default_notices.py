@@ -21,40 +21,14 @@ from copy import deepcopy
 import pytest
 
 from aura.trainer.config_validation import (
+    ConfigValidator,
     Severity,
     ValidationContext,
     ValidationOptions,
+    build_default_registry,
+    build_source_map,
 )
-from aura.trainer.config_validation.models import ValidationReport
-from aura.trainer.config_validation.registry import RuleRegistry
-from aura.trainer.config_validation.rules.defaults import build_default_notice_rules
-from aura.trainer.config_validation.sources import build_source_map
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register_many(build_default_notice_rules())
-    return registry
 
 def verl_default_config():
     return {
@@ -181,3 +155,43 @@ def test_default_rules_are_excluded_from_unrelated_scopes():
     rules = build_default_registry().get_rules({"linkage"})
 
     assert all("defaults" not in rule.scopes for rule in rules)
+
+
+@pytest.mark.parametrize("mode", ["one_step_off", "hybrid", "fully_async"])
+@pytest.mark.parametrize("field,name", [
+    ("project_name", "qwen3_math"), ("experiment_name", "CODE_eval"),
+])
+def test_production_startup_infers_temperature_notice_without_manual_metadata(mode, field, name):
+    from aura.trainer.config_validation.startup import validate_startup_config
+
+    config = verl_default_config()
+    config["trainer"][field] = name
+    report = validate_startup_config(
+        config, work_mode=mode, scopes={"defaults"},
+        source_map=build_source_map(verl_default=config),
+    )
+    assert "defaults.rollout.temperature" in {issue.rule_id for issue in report.issues}
+    assert report.has_errors is False
+
+
+@pytest.mark.parametrize("name", ["general_chat", "encoder", "decode", "", None, 12])
+def test_production_task_inference_avoids_false_positives(name):
+    from aura.trainer.config_validation.startup import validate_startup_config
+
+    config = verl_default_config()
+    config["trainer"]["project_name"] = name
+    report = validate_startup_config(config, work_mode="hybrid", scopes={"defaults"},
+                                     source_map=build_source_map(verl_default=config))
+    assert "defaults.rollout.temperature" not in {issue.rule_id for issue in report.issues}
+
+
+def test_explicit_metadata_takes_precedence_over_task_name_inference():
+    from aura.trainer.config_validation.startup import validate_startup_config
+
+    config = verl_default_config()
+    config["trainer"]["project_name"] = "math_code"
+    metadata = {"task_type": "general_chat"}
+    report = validate_startup_config(config, scopes={"defaults"}, metadata=metadata,
+                                     source_map=build_source_map(verl_default=config))
+    assert "defaults.rollout.temperature" not in {issue.rule_id for issue in report.issues}
+    assert metadata == {"task_type": "general_chat"}

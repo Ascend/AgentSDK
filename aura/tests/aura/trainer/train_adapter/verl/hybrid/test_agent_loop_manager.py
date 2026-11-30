@@ -20,6 +20,7 @@ See the Mulan PSL v2 for more details.
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock, AsyncMock
 
 import numpy as np
@@ -207,6 +208,33 @@ class TestAgentLoopManager:
         await mock_hybrid_agent_loop_manager._init_agent_loop_workers()
         assert True
 
+    def test_shutdown_vllm_server_engine(self, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid.agent_loop_manager import _shutdown_vllm_server_engine
+
+        engine = SimpleNamespace(shutdown=MagicMock())
+        server = SimpleNamespace(engine=engine)
+
+        assert _shutdown_vllm_server_engine(server) is True
+        engine.shutdown.assert_called_once_with()
+        assert server.engine is None
+
+    def test_shutdown_servers_waits_for_all_server_actors(self, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid import agent_loop_manager as module
+
+        first_remote = MagicMock(return_value="first-ref")
+        second_remote = MagicMock(return_value="second-ref")
+        server_handles = [
+            SimpleNamespace(__ray_call__=SimpleNamespace(remote=first_remote)),
+            SimpleNamespace(__ray_call__=SimpleNamespace(remote=second_remote)),
+        ]
+
+        with patch.object(module.ray, "get", return_value=[True, True]) as mock_ray_get:
+            module._shutdown_vllm_servers(server_handles)
+
+        first_remote.assert_called_once_with(module._shutdown_vllm_server_engine)
+        second_remote.assert_called_once_with(module._shutdown_vllm_server_engine)
+        mock_ray_get.assert_called_once_with(["first-ref", "second-ref"])
+
     @pytest.mark.asyncio
     async def test_async_generate_sequences(self, mock_hybrid_agent_loop_manager, mock_config, mock_prompts,
                                             mock_trajectory, patch_modules):
@@ -290,15 +318,14 @@ class TestAgentLoopManager:
         mock_replica1.clear_kv_cache.assert_called_once()
         mock_replica2.clear_kv_cache.assert_called_once()
 
-    def test_write_file(self, mock_hybrid_agent_loop_manager, mock_config, patch_modules):
+    def test_write_file(self, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid import agent_loop_manager as module
+
         with patch("aura.trainer.train_adapter.verl.hybrid.agent_loop_manager.open", create=True) as mock_open, \
+             patch("aura.trainer.train_adapter.verl.hybrid.agent_loop_manager.os.makedirs") as mock_makedirs, \
              patch("aura.trainer.train_adapter.verl.hybrid.agent_loop_manager.os.path.join") as mock_path_join, \
              patch("aura.trainer.train_adapter.verl.hybrid.agent_loop_manager.json.dump") as mock_json_dump, \
              patch("aura.trainer.train_adapter.verl.hybrid.agent_loop_manager.logger") as mock_logger:
-            mock_hybrid_agent_loop_manager.iteration = 1
-            mock_hybrid_agent_loop_manager.perf_timestamp = 1234567890
-            mock_hybrid_agent_loop_manager.traj_output_path = "/tmp/test_trajectories"
-
             mock_file = MagicMock()
             mock_open.return_value.__enter__.return_value = mock_file
 
@@ -309,16 +336,43 @@ class TestAgentLoopManager:
                 "str_data": "test"
             }
 
-            mock_hybrid_agent_loop_manager.write_file(test_data, "test")
+            module._write_trajectory_file(
+                test_data,
+                "test",
+                1,
+                1234567890,
+                "/tmp/test_trajectories",
+            )
 
+            mock_makedirs.assert_called_once_with(
+                "/tmp/test_trajectories",
+                exist_ok=True
+            )
             mock_path_join.assert_called_once_with(
-                mock_hybrid_agent_loop_manager.traj_output_path,
+                "/tmp/test_trajectories",
                 'rollout_test_1234567890.json'
             )
             mock_open.assert_called_once()
             mock_json_dump.assert_called_once()
             mock_file.write.assert_called_once_with('\n')
             mock_logger.info.assert_called_once()
+
+    def test_write_file_creates_missing_output_directory(self, patch_modules, tmp_path):
+        from aura.trainer.train_adapter.verl.hybrid.agent_loop_manager import _write_trajectory_file
+
+        output_dir = tmp_path / "nested" / "trajectories"
+        _write_trajectory_file(
+            {"reward": 1.0},
+            "trajectories",
+            2,
+            1234567890,
+            str(output_dir),
+        )
+
+        output_file = output_dir / "rollout_trajectories_1234567890.json"
+        assert output_dir.is_dir()
+        assert output_file.is_file()
+        assert '"iteration": "2"' in output_file.read_text(encoding="utf-8")
 
     @pytest.mark.asyncio
     async def test_launch_server(self, patch_modules):

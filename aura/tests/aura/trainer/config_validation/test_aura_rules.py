@@ -20,37 +20,9 @@ from copy import deepcopy
 
 import pytest
 
-from aura.trainer.config_validation import ValidationContext
-from aura.trainer.config_validation.rules.aura import SUPPORTED_ADVANTAGE_ESTIMATORS
-from aura.trainer.config_validation.models import ValidationReport
-from aura.trainer.config_validation.registry import RuleRegistry
-from aura.trainer.config_validation.rules.aura import build_aura_rules
+from aura.trainer.config_validation import ConfigValidator, ValidationContext, build_default_registry
+from aura.trainer.config_validation.rules import SUPPORTED_ADVANTAGE_ESTIMATORS
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register_many(build_aura_rules())
-    return registry
 
 INTEGER_RULE_CASES = (
     ("async_training.trigger_parameter_sync_step", "aura.async_training.trigger_parameter_sync_step", 0),
@@ -244,3 +216,15 @@ def test_issue_contains_parameter_source_and_repair_information():
     assert issue.path == "extras.delta"
     assert issue.expected == "integer > 0"
     assert issue.suggestion
+
+
+def test_aura_rules_do_not_run_for_unrelated_scopes():
+    config = deepcopy(valid_config())
+    config["extras"]["delta"] = 0
+    context = ValidationContext(train_config=config)
+
+    report = ConfigValidator(build_default_registry()).validate(context, scopes={"verl"})
+
+    assert report.issues
+    assert all(issue.rule_id.startswith("verl.") for issue in report.issues)
+    assert not any(issue.rule_id == "aura.extras.delta" for issue in report.issues)
