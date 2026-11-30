@@ -98,6 +98,7 @@ verl_conf:
       ppo_micro_batch_size_per_gpu: 1
       ppo_mini_batch_size: 4
       strategy: fsdp2
+      use_rollout_log_probs: True
       use_dynamic_bsz: False
       optim:
         lr: 1e-6
