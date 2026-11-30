@@ -34,6 +34,10 @@ logger = Loggers(__name__).get_logger()
 def start_train(work_mode, train_config, rollout_config, agent_service, infer_service):
     """Launch fully-async training: create the SampleQueue, start the rollout,
     then run PPO with ``FullyAsyncTaskRunner``."""
+    if work_mode != "fully_async":
+        raise ValueError("The fully_async entry requires fully_async work_mode")
+    train_config = _prepare_fully_async_config(train_config, rollout_config)
+
     from omegaconf import OmegaConf
     OmegaConf.update(train_config, "extras.work_mode", work_mode, force_add=True)
     from aura.trainer.rollout.rollout_service import start_fully_async_rollout
@@ -68,6 +72,22 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
     start_time = time()
     run_ppo(train_config, task_runner_class=FullyAsyncTaskRunner)
     logger.info(f"fully_async total time: {time() - start_time:.2f} seconds")
+
+
+def _prepare_fully_async_config(train_config, rollout_config):
+    """Guard direct launches before queue creation and identify the shared runner mode."""
+    from aura.trainer.config_validation.access import get_config_value
+    from aura.trainer.config_validation.startup import (
+        REPORT_RUN_ID_TRANSPORT_KEY, SOURCE_MAP_TRANSPORT_KEY,
+        prepare_train_config_for_dispatch, validate_preflight_config,
+    )
+
+    source_map = get_config_value(train_config, SOURCE_MAP_TRANSPORT_KEY, default={})
+    run_id = get_config_value(train_config, REPORT_RUN_ID_TRANSPORT_KEY, default=None)
+    validate_preflight_config(
+        train_config, rollout_config=rollout_config, work_mode="fully_async", source_map=source_map,
+    )
+    return prepare_train_config_for_dispatch(train_config, source_map, run_id, work_mode="fully_async")
 
 
 def _require_async_config(train_config):

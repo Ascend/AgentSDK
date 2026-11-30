@@ -18,7 +18,6 @@
 # -------------------------------------------------------------------------
 
 
-import os
 import sys
 import unittest
 import threading
@@ -40,6 +39,10 @@ mock_recipe = MagicMock()
 mock_verl = MagicMock()
 mock_verl_experimental = MagicMock()
 mock_verl_experimental_separation = MagicMock()
+mock_controller_utils = MagicMock()
+mock_controller_utils.DEFAULT_SLEEP_TIME = 1
+mock_loggers_module = MagicMock()
+mock_loggers_module.Loggers.return_value.get_logger.return_value = MagicMock()
 
 # Set up ray.util.scheduling_strategies mock
 mock_ray.util = mock_ray_util
@@ -47,12 +50,6 @@ mock_ray.util.scheduling_strategies = mock_ray_util_scheduling_strategies
 
 # Create mock for ray.remote decorator
 mock_ray.remote = MagicMock(side_effect=lambda *args, **kwargs: lambda cls: cls)  # Directly return the original class without remote processing
-
-# Create mocks for socket.gethostname and os.getpid
-mock_socket = MagicMock()
-mock_socket.gethostname.return_value = 'test-host'
-mock_os_pid = MagicMock()
-mock_os_pid.return_value = 1234
 
 # Set necessary mock values
 mock_verl.utils = MagicMock()
@@ -114,9 +111,8 @@ with patch.dict('sys.modules', {
     'verl.trainer.main_ppo': mock_verl.trainer.main_ppo,
     'verl.experimental': mock_verl.experimental,
     'verl.experimental.separation.utils': mock_verl.experimental.separation.utils,
-    'socket': mock_socket,
-    # Keep the real ``os`` module intact so libraries like numpy can still call
-    # ``os.uname()``; only ``os.getpid`` is overridden via patch below.
+    'aura.controllers.utils.utils': mock_controller_utils,
+    'aura.base.log.loggers': mock_loggers_module,
     # Mock aura submodules
     'aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers': mock_fsdp_workers,
     'aura.trainer.train_adapter.verl.full_async.workers.megatron_worker': mock_megatron_worker,
@@ -127,12 +123,42 @@ with patch.dict('sys.modules', {
     'aura.trainer.train_adapter.mindspeed_rl.utils.default_train_dataloader': mock_default_train_dataloader
 }):
     # Now we can safely import the classes and functions under test
-    from aura.trainer.train_adapter.verl.full_async.train_main import FullyAsyncTaskRunner, start_train
+    from aura.trainer.train_adapter.verl.full_async import train_main as train_main_module
+
+    FullyAsyncTaskRunner = train_main_module.FullyAsyncTaskRunner
+    start_train = train_main_module.start_train
+
+
+def test_validation_metadata_reaches_runner_stage_and_is_removed():
+    from aura.trainer.config_validation import startup
+
+    config = {
+        startup.SOURCE_MAP_TRANSPORT_KEY: {"train_config.trainer.device": "user_explicit"},
+        startup.REPORT_RUN_ID_TRANSPORT_KEY: "run-1",
+    }
+
+    with patch.object(startup, "validate_startup_config") as mock_validate:
+        train_main_module._validate_fully_async_config(config)
+
+    mock_validate.assert_called_once_with(
+        config,
+        work_mode="one_step_off",
+        scopes=startup.FULLY_ASYNC_TASK_RUNNER_SCOPES,
+        source_map={"train_config.trainer.device": "user_explicit"},
+        logger=train_main_module.logger,
+        stage=startup.FULLY_ASYNC_TASK_RUNNER_STAGE,
+        run_id="run-1",
+    )
+    assert startup.SOURCE_MAP_TRANSPORT_KEY not in config
+    assert startup.REPORT_RUN_ID_TRANSPORT_KEY not in config
+
 
 class TestFullyAsyncTaskRunner(unittest.TestCase):
     def setUp(self):
         # Create test instance
         self.task_runner = FullyAsyncTaskRunner()
+        self.validation_patcher = patch.object(train_main_module, '_validate_fully_async_config')
+        self.mock_validate_config = self.validation_patcher.start()
 
         # Create mock configuration
         self.mock_config = MagicMock()
@@ -164,6 +190,9 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
         self.mock_processor = MagicMock()
         mock_verl.utils.hf_tokenizer.return_value = self.mock_tokenizer
         mock_verl.utils.hf_processor.return_value = self.mock_processor
+
+    def tearDown(self):
+        self.validation_patcher.stop()
 
     def test_init(self):
         # Verify initialization
@@ -202,6 +231,7 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
 
             # Verify configuration resolution
             mock_omegaconf.OmegaConf.resolve.assert_called_once_with(self.mock_config)
+            self.mock_validate_config.assert_called_once_with(self.mock_config)
 
             # Verify tokenizer and processor creation
             mock_verl.utils.hf_tokenizer.assert_called_once_with('/tmp/test_model', trust_remote_code=False)
@@ -228,6 +258,17 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
             mock_data_manager.DataManager.assert_called_once_with(train_backend="verl", service_mode="train")
             mock_data_manager_instance.sync_init_data_manager.assert_called_once_with(mock_train_controller_instance)
             mock_data_manager_instance.set_pad_token_id_from_tokenizer.assert_called_once_with(self.mock_tokenizer)
+
+    def test_validation_failure_stops_before_tokenizer_and_workers(self):
+        mock_verl.utils.hf_tokenizer.reset_mock()
+        mock_verl.experimental.separation.utils.create_role_worker_mapping.reset_mock()
+        self.mock_validate_config.side_effect = RuntimeError("invalid configuration")
+
+        with self.assertRaisesRegex(RuntimeError, "invalid configuration"):
+            self.task_runner._initialize_components(self.mock_config)
+
+        mock_verl.utils.hf_tokenizer.assert_not_called()
+        mock_verl.experimental.separation.utils.create_role_worker_mapping.assert_not_called()
 
     def test_initialize_components_megatron_strategy(self):
         # Set strategy to megatron

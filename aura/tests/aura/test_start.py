@@ -16,11 +16,12 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
+import json
+import logging
 import sys
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import torch
 import pytest
 from omegaconf import OmegaConf
 
@@ -119,6 +120,17 @@ def fake_env():
     fake_conf = types.ModuleType("aura.base.conf.conf")
     class FakeConf:
         CONF_ENV = "FAKE_ENV"
+        SOURCE_MAPS_ENV = "FAKE_SOURCE_MAPS_ENV"
+        COMPRESSED_CONF_ENV = "FAKE_COMPRESSED_ENV"
+        COMPRESSED_SOURCE_MAPS_ENV = "FAKE_COMPRESSED_SOURCE_MAPS_ENV"
+
+        @staticmethod
+        def encode_env_payload(payload):
+            return f"compressed:{payload}"
+
+        @staticmethod
+        def validate_env_entry_size(name, value):
+            return None
     fake_conf.AgenticRLConf = FakeConf
 
     fake_loggers = types.ModuleType("aura.base.log.loggers")
@@ -165,6 +177,8 @@ def fake_env():
                 "infer_mock": fake_infer.get_or_create_infer_manager,
                 "fake_train_router": fake_train_router_mod,
                 "fake_serve_module": fake_serve_mod,
+                "fake_ray": fake_ray,
+                "fake_conf": FakeConf,
                 "train_actor": train_actor,
                 "data_actor": data_actor,
             }
@@ -285,3 +299,129 @@ def test_main_invalid_mode(base_conf, fake_env):
     with patch("ray.init"):
         with pytest.raises(ValueError):
             start.main(base_conf)
+
+
+def test_main_passes_compressed_configuration_to_ray(base_conf, fake_env):
+    import aura.start as start
+
+    fake_ray = fake_env["fake_ray"]
+    fake_conf = fake_env["fake_conf"]
+
+    with patch("aura.start.start_direct_mode"):
+        start.main(base_conf)
+
+    runtime_env_vars = fake_ray.init.call_args.kwargs["runtime_env"]["env_vars"]
+    assert fake_conf.CONF_ENV not in runtime_env_vars
+    assert runtime_env_vars[fake_conf.COMPRESSED_CONF_ENV].startswith("compressed:")
+
+
+@pytest.mark.parametrize("work_mode", ["one_step_off", "hybrid"])
+def test_main_preflight_runs_before_ray_initialization(base_conf, fake_env, work_mode):
+    import aura.start as start
+
+    model_path = "/home/work/models/Qwen3-4B"
+    dataset_path = "/home/work/datasets/gsm8k-output"
+    base_conf.train_instances = [
+        {
+            "name": "RL-QWEN3-4B-WITH-MATH",
+            "executor_kwargs": {
+                "work_mode": work_mode,
+                "train_engine": "verl",
+                "train_config": {
+                    "actor_rollout_ref": {"model": {"path": model_path}},
+                    "extras": {"data_loader": {"train_data_path": dataset_path}},
+                },
+                "rollout_config": {"llm_tokenizer_path": model_path},
+            },
+        }
+    ]
+    events = []
+    source_map = {"train_config.actor_rollout_ref.model.path": "user_explicit"}
+
+    with patch(
+        "aura.start.build_current_hydra_train_source_maps",
+        return_value={"RL-QWEN3-4B-WITH-MATH": source_map},
+    ), patch(
+        "aura.trainer.config_validation.startup.validate_preflight_config",
+        side_effect=lambda *args, **kwargs: events.append(("validate", args, kwargs)),
+    ) as preflight, patch.object(
+        start.ray,
+        "init",
+        side_effect=lambda *args, **kwargs: events.append(("ray", args, kwargs)),
+    ), patch("aura.start.start_direct_mode"):
+        start.main(base_conf)
+
+    assert [event[0] for event in events] == ["validate", "ray"]
+    preflight.assert_called_once()
+    assert preflight.call_args.args[0]["actor_rollout_ref"]["model"]["path"] == model_path
+    assert preflight.call_args.args[0]["extras"]["data_loader"]["train_data_path"] == dataset_path
+    assert preflight.call_args.kwargs["source_map"] == source_map
+
+
+def test_main_rejects_launcher_yaml_mismatch_before_ray(base_conf, fake_env, monkeypatch):
+    import aura.start as start
+    from aura.trainer.config_validation import ConfigValidationError
+
+    monkeypatch.setenv("WORK_MODE", "hybrid")
+    base_conf.train_instances = [{"executor_kwargs": {
+        "train_engine": "verl", "work_mode": "one_step_off", "train_config": {},
+    }}]
+    with patch("aura.start.build_current_hydra_train_source_maps", return_value={}):
+        with pytest.raises(ConfigValidationError):
+            start.main(base_conf)
+    fake_env["fake_ray"].init.assert_not_called()
+
+
+@pytest.mark.parametrize("work_mode", ["one_step_off", "hybrid"])
+def test_main_preflight_failure_prevents_ray_initialization(base_conf, fake_env, work_mode):
+    import aura.start as start
+
+    base_conf.train_instances = [
+        {
+            "name": "invalid-train",
+            "executor_kwargs": {
+                "work_mode": work_mode,
+                "train_engine": "verl",
+                "train_config": {"config_validation": {"strict": True}},
+                "rollout_config": {},
+            },
+        }
+    ]
+
+    with patch("aura.start.build_current_hydra_train_source_maps", return_value={}), patch(
+        "aura.trainer.config_validation.startup.validate_preflight_config",
+        side_effect=RuntimeError("invalid configuration"),
+    ), patch.object(start.ray, "init") as ray_init:
+        with pytest.raises(RuntimeError, match="invalid configuration"):
+            start.main(base_conf)
+
+    ray_init.assert_not_called()
+
+
+@pytest.mark.parametrize("work_mode", ["hybrid", "one_step_off", "fully_async"])
+def test_real_preflight_reports_failure_before_ray(base_conf, fake_env, tmp_path, caplog, monkeypatch, work_mode):
+    import aura.start as start
+    from aura.trainer.config_validation import ConfigValidationError
+
+    monkeypatch.setenv("WORK_MODE", work_mode)
+    monkeypatch.setenv("RL_TRAIN_BACKEND", "verl")
+    path = tmp_path / "preflight.json"
+    base_conf.train_instances = [{"name": "invalid-train", "executor_kwargs": {
+        "train_engine": "verl", "work_mode": work_mode,
+        "train_config": {
+            "trainer": {"device": "cuda"},
+            "actor_rollout_ref": {"hybrid_engine": work_mode == "hybrid"},
+            "config_validation": {"report_path": str(path), "show_config_summary": False},
+        },
+        "rollout_config": {},
+    }}]
+    sources = {"invalid-train": {"train_config.trainer.device": "user_explicit"}}
+    with patch("aura.start.build_current_hydra_train_source_maps", return_value=sources), \
+            caplog.at_level(logging.ERROR), pytest.raises(ConfigValidationError) as error:
+        start.main(base_conf)
+
+    fake_env["fake_ray"].init.assert_not_called()
+    assert json.loads(path.read_text(encoding="utf-8")) == error.value.report.to_dict()
+    for detail in ("verl.trainer.device", "path=trainer.device", "current='cuda'",
+                   "source=user_explicit", "suggestion="):
+        assert detail in caplog.text

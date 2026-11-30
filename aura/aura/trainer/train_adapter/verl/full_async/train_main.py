@@ -37,6 +37,33 @@ from aura.base.log.loggers import Loggers
 logger = Loggers(__name__).get_logger()
 
 
+def _validate_fully_async_config(config) -> None:
+    """Validate fully-async parameters before constructing heavy components."""
+    from aura.trainer.config_validation.startup import (
+        FULLY_ASYNC_TASK_RUNNER_SCOPES,
+        FULLY_ASYNC_TASK_RUNNER_STAGE,
+        take_dispatched_report_run_id,
+        take_dispatched_source_map,
+        take_dispatched_work_mode,
+        validate_startup_config,
+    )
+
+    source_map = take_dispatched_source_map(config)
+    run_id = take_dispatched_report_run_id(config)
+    work_mode = take_dispatched_work_mode(config, default="one_step_off")
+    if work_mode not in {"one_step_off", "fully_async"}:
+        raise ValueError("The separated TaskRunner requires one_step_off or fully_async")
+    validate_startup_config(
+        config,
+        work_mode=work_mode,
+        scopes=FULLY_ASYNC_TASK_RUNNER_SCOPES,
+        source_map=source_map,
+        logger=logger,
+        stage=FULLY_ASYNC_TASK_RUNNER_STAGE,
+        run_id=run_id,
+    )
+
+
 def start_train_controller(actor_worker, config):
     from aura.controllers.train_controller.train_controller import TrainController
     from aura.trainer.train_adapter.mindspeed_rl.utils.default_train_dataloader import default_train_dataloader
@@ -85,8 +112,9 @@ class FullyAsyncTaskRunner:
             config: OmegaConf configuration object.
         """
         logger.info(f"[ASYNC MAIN] TaskRunner hostname: {socket.gethostname()}, PID: {os.getpid()}")
-        pprint(OmegaConf.to_container(config, resolve=True))
         OmegaConf.resolve(config)
+        _validate_fully_async_config(config)
+        pprint(OmegaConf.to_container(config, resolve=True))
 
         logger.info(f"[ASYNC MAIN] config={config}")
 

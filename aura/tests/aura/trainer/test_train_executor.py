@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details.
 """
 
 import sys
+import os
 import asyncio
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -66,7 +67,6 @@ class TestTrainExecutor:
             "ray": cls.mock_ray,
             "ray.util": cls.mock_ray.util,
             "ray.util.scheduling_strategies": cls.mock_ray.util.scheduling_strategies,
-            "omegaconf": MagicMock(OmegaConf=cls.mock_omega),
             "aura.base.execution.executor": cls.mock_executor_module,
             "aura.base.log.loggers": mock_loggers_module,
             "aura.trainer.rollout.rollout_main": MagicMock(),
@@ -82,12 +82,17 @@ class TestTrainExecutor:
         # Import target module inside patched context
         from aura.trainer.train_executor import TrainExecutor
         cls.TrainExecutor = TrainExecutor
+        # Mock only the executor's constructor calls, not the global package.
+        # Startup metadata helpers must retain real OmegaConf type checks.
+        cls.omega_patcher = patch("aura.trainer.train_executor.OmegaConf", cls.mock_omega)
+        cls.omega_patcher.start()
 
     @classmethod
     def teardown_class(cls):
         """
         Stop sys.modules patch.
         """
+        cls.omega_patcher.stop()
         cls.patcher.stop()
 
     @pytest.fixture
@@ -114,6 +119,63 @@ class TestTrainExecutor:
         self.mock_omega.create.assert_any_call({"a": 1})
         self.mock_omega.create.assert_any_call({"b": 2})
         self.mock_logger.info.assert_called_once()
+
+    @pytest.mark.parametrize("work_mode", ["one_step_off", "hybrid"])
+    def test_verl_init_runs_config_validation(self, work_mode):
+        train_config = {"config_validation": {"strict": True}}
+        rollout_config = {"n_samples_per_prompt": 4}
+        source_map = {"train_config.trainer.device": "user_explicit"}
+
+        with patch("aura.trainer.train_executor._validate_train_executor_config") as mock_validate, patch(
+            "aura.trainer.config_validation.startup.new_validation_run_id",
+            return_value="run-1",
+        ):
+            executor = self.TrainExecutor(
+                work_mode=work_mode,
+                train_engine="verl",
+                train_config=train_config,
+                rollout_config=rollout_config,
+                agent_service="agent",
+                infer_service="infer",
+                config_source_map=source_map,
+            )
+
+        mock_validate.assert_called_once_with(train_config, rollout_config, work_mode, source_map, "run-1")
+        assert executor.agent_service == "agent"
+        assert executor.config_source_map == source_map
+        assert executor.config_validation_run_id == "run-1"
+
+    @pytest.mark.parametrize(
+        "train_engine,work_mode",
+        [
+            ("mindspeed_rl", "one_step_off"),
+            ("omni_rl", "hybrid"),
+            ("verl", "dummy_train"),
+        ],
+    )
+    def test_other_training_flows_do_not_apply_fully_async_validation(self, train_engine, work_mode):
+        with patch("aura.trainer.train_executor._validate_train_executor_config") as mock_validate:
+            self.TrainExecutor(
+                work_mode=work_mode,
+                train_engine=train_engine,
+                train_config={},
+                rollout_config={},
+                agent_service="agent",
+                infer_service="infer",
+            )
+
+        mock_validate.assert_not_called()
+
+    def test_constructor_rejects_launcher_mode_conflict_before_backend_guard(self):
+        from aura.trainer.config_validation import ConfigValidationError
+
+        with patch.dict(os.environ, {"WORK_MODE": "hybrid"}), patch(
+            "aura.trainer.train_executor._validate_train_executor_config"
+        ) as backend_guard:
+            with pytest.raises(ConfigValidationError):
+                self.TrainExecutor(work_mode="one_step_off", train_engine="verl", train_config={},
+                                   rollout_config={}, agent_service="agent", infer_service="infer")
+        backend_guard.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_method_none(self, executor):
@@ -156,9 +218,10 @@ class TestTrainExecutor:
         _run_train_and_rollout executes the train method.
         """
         train_mock = MagicMock()
-        # Mock get_train_method to return our train_mock
-        with patch('aura.trainer.trainer_register.train_register.get_train_method') as mock_get_train_method:
-            mock_get_train_method.return_value = train_mock
+        mock_get_train_method = MagicMock(return_value=train_mock)
+        # The registry owns Ray actors; isolate it without importing its runtime.
+        registry_module = MagicMock(get_train_method=mock_get_train_method)
+        with patch.dict(sys.modules, {"aura.trainer.trainer_register.train_register": registry_module}):
             executor._run_method = AsyncMock()
             await executor._run_train_and_rollout()
             mock_get_train_method.assert_called_once_with(train_engine=executor.train_engine, work_mode=executor.work_mode)
