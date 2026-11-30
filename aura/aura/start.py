@@ -21,6 +21,7 @@
 import asyncio
 import os
 import time
+from collections.abc import Mapping
 
 import hydra
 import ray
@@ -32,8 +33,39 @@ from aura.base.conf.conf import AgenticRLConf
 from aura.base.log.loggers import Loggers
 from aura.controllers.utils.utils import DEFAULT_SLEEP_TIME
 from aura.runner.infer_manager import get_or_create_infer_manager, destroy_infer_manager
+from aura.trainer.config_validation.provenance import build_current_hydra_train_source_maps
 
 logger = Loggers(__name__).get_logger()
+
+
+def validate_pre_ray_train_configs(conf: DictConfig, source_maps: Mapping[str, Mapping[str, str]]) -> None:
+    """Run strict configuration guards before Ray or accelerator resources are initialized."""
+    from aura.trainer.config_validation.access import MISSING, get_config_value
+    from aura.trainer.config_validation.launch import validate_launch_config
+    from aura.trainer.config_validation.startup import validate_preflight_config
+
+    validate_launch_config(conf)
+    train_instances = get_config_value(conf, "train_instances", default=())
+    if train_instances is MISSING or not train_instances:
+        return
+    if not isinstance(source_maps, Mapping):
+        raise TypeError("source_maps must be a mapping")
+
+    for instance in train_instances:
+        executor_kwargs = get_config_value(instance, "executor_kwargs", default={})
+        train_engine = get_config_value(executor_kwargs, "train_engine", default="")
+        work_mode = get_config_value(executor_kwargs, "work_mode", default="")
+        if train_engine != "verl" or work_mode not in {"one_step_off", "hybrid", "fully_async"}:
+            continue
+
+        instance_name = get_config_value(instance, "name", default="")
+        source_map = source_maps.get(instance_name, {}) if isinstance(instance_name, str) else {}
+        validate_preflight_config(
+            get_config_value(executor_kwargs, "train_config", default={}),
+            rollout_config=get_config_value(executor_kwargs, "rollout_config", default={}),
+            work_mode=work_mode,
+            source_map=source_map,
+        )
 
 
 def start_direct_mode(conf: DictConfig):
@@ -277,11 +309,46 @@ def start_direct_mode_with_serve(conf: DictConfig):
 
 @hydra.main(version_base=None, config_path="../configs/train", config_name="")
 def main(conf: DictConfig):
+    source_maps = build_current_hydra_train_source_maps(conf)
+    validate_pre_ray_train_configs(conf, source_maps)
+    serialized_conf = OmegaConf.to_yaml(conf, resolve=True)
+    source_maps_env = getattr(AgenticRLConf, "SOURCE_MAPS_ENV", "AURA_CONFIG_SOURCE_MAPS")
+    compressed_conf_env = getattr(AgenticRLConf, "COMPRESSED_CONF_ENV", AgenticRLConf.CONF_ENV)
+    compressed_source_maps_env = getattr(
+        AgenticRLConf,
+        "COMPRESSED_SOURCE_MAPS_ENV",
+        source_maps_env,
+    )
+    encode_env_payload = getattr(AgenticRLConf, "encode_env_payload", lambda payload: payload)
+    validate_env_entry_size = getattr(AgenticRLConf, "validate_env_entry_size", lambda name, value: None)
+
+    compressed_conf = encode_env_payload(serialized_conf)
+    runtime_env_vars = {compressed_conf_env: compressed_conf}
+    if source_maps:
+        serialized_source_maps = OmegaConf.to_yaml(OmegaConf.create(source_maps), resolve=True)
+        runtime_env_vars[compressed_source_maps_env] = encode_env_payload(serialized_source_maps)
+
+    for env_name, env_value in runtime_env_vars.items():
+        validate_env_entry_size(env_name, env_value)
+
+    logger.info(
+        "Prepared compressed Ray runtime configuration: raw=%d bytes, compressed=%d bytes",
+        len(serialized_conf.encode("utf-8")),
+        len(compressed_conf.encode("utf-8")),
+    )
+
     ray.init(
         namespace=str("agentic_raygroup"),
-        runtime_env={"env_vars": {AgenticRLConf.CONF_ENV: OmegaConf.to_yaml(conf, resolve=True)}},
+        runtime_env={"env_vars": runtime_env_vars},
     )
-    os.environ[AgenticRLConf.CONF_ENV] = OmegaConf.to_yaml(conf, resolve=True)
+    os.environ[compressed_conf_env] = compressed_conf
+    os.environ.pop(AgenticRLConf.CONF_ENV, None)
+    if source_maps:
+        os.environ[compressed_source_maps_env] = runtime_env_vars[compressed_source_maps_env]
+        os.environ.pop(source_maps_env, None)
+    else:
+        os.environ.pop(source_maps_env, None)
+        os.environ.pop(compressed_source_maps_env, None)
 
     logger.info(f"Start the service in {conf.agentic_ai.mode} mode.")
 

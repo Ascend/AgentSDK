@@ -14,6 +14,8 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 #
+from collections.abc import Mapping
+
 import ray
 from omegaconf import OmegaConf
 
@@ -42,13 +44,21 @@ class TrainManager(ExecutorManager):
             from aura.base.conf.conf import AgenticRLConf
 
             conf = AgenticRLConf.load_config()
+            load_source_maps = getattr(AgenticRLConf, "load_config_source_maps", None)
+            source_maps = load_source_maps() if callable(load_source_maps) else {}
+            if not isinstance(source_maps, Mapping):
+                source_maps = {}
             for instance_conf in conf.train_instances:
                 logger.info(f"instance_conf: {instance_conf}")
+                executor_kwargs = OmegaConf.to_container(instance_conf.executor_kwargs, resolve=True)
+                instance_source_map = source_maps.get(instance_conf.name, {})
+                if instance_source_map:
+                    executor_kwargs["config_source_map"] = dict(instance_source_map)
                 await self.create_instance(
                     name=instance_conf.name,
                     executor_class=TrainExecutor,
                     executor_num=instance_conf.executor_num,
-                    executor_kwargs=OmegaConf.to_container(instance_conf.executor_kwargs, resolve=True),
+                    executor_kwargs=executor_kwargs,
                     resource_info=OmegaConf.to_container(instance_conf.resource_info),
                 )
             logger.info(f"Train manager created, instance list={self.instance_dict.keys()}.")

@@ -14,6 +14,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 #
+from collections.abc import Mapping
 from typing import Any, Optional
 
 import ray
@@ -24,6 +25,33 @@ from aura.base.execution.executor import Executor, public_api
 from aura.base.log.loggers import Loggers
 
 logger = Loggers(__name__).get_logger()
+
+
+def _validate_train_executor_config(
+    train_config: Any,
+    rollout_config: Any,
+    work_mode: str,
+    source_map: Mapping[str, str],
+    run_id: str,
+) -> None:
+    """Validate configs before any Ray training task is submitted."""
+    from aura.trainer.config_validation.startup import (
+        TRAIN_EXECUTOR_SCOPES,
+        TRAIN_EXECUTOR_STAGE,
+        HYBRID_TRAIN_EXECUTOR_SCOPES,
+        validate_startup_config,
+    )
+
+    validate_startup_config(
+        train_config,
+        rollout_config=rollout_config,
+        work_mode=work_mode,
+        scopes=HYBRID_TRAIN_EXECUTOR_SCOPES if work_mode == "hybrid" else TRAIN_EXECUTOR_SCOPES,
+        source_map=source_map,
+        logger=logger,
+        stage=TRAIN_EXECUTOR_STAGE,
+        run_id=run_id,
+    )
 
 
 class TrainExecutor(Executor):
@@ -37,6 +65,7 @@ class TrainExecutor(Executor):
         rollout_config: Any,
         agent_service: str,
         infer_service: str,
+        config_source_map: Optional[Mapping[str, str]] = None,
         *args,
         **kwargs,
     ):
@@ -50,6 +79,7 @@ class TrainExecutor(Executor):
             rollout_config: Raw rollout configuration (converted to OmegaConf).
             agent_service: Address or identifier of the agent service.
             infer_service: Address or identifier of the inference service.
+            config_source_map: Optional provenance labels for resolved configuration values.
             *args: Passed through to the parent Executor.
             **kwargs: Passed through to the parent Executor.
         """
@@ -58,6 +88,28 @@ class TrainExecutor(Executor):
         self.train_engine = train_engine
         self.train_config = OmegaConf.create(train_config)
         self.rollout_config = OmegaConf.create(rollout_config)
+        self.config_source_map = dict(config_source_map or {})
+        self.config_validation_run_id = None
+
+        if self.train_engine in {"verl", "mindspeed_rl", "omni_rl"}:
+            from aura.trainer.config_validation.launch import validate_launch_config
+
+            validate_launch_config({"train_instances": [{"executor_kwargs": {
+                "train_engine": self.train_engine, "work_mode": self.work_mode,
+                "train_config": self.train_config,
+            }}]})
+
+        if self.train_engine == "verl" and self.work_mode in {"one_step_off", "hybrid", "fully_async"}:
+            from aura.trainer.config_validation.startup import new_validation_run_id
+
+            self.config_validation_run_id = new_validation_run_id()
+            _validate_train_executor_config(
+                self.train_config,
+                self.rollout_config,
+                self.work_mode,
+                self.config_source_map,
+                self.config_validation_run_id,
+            )
 
         self.agent_service = agent_service
         self.infer_service = infer_service
@@ -90,14 +142,21 @@ class TrainExecutor(Executor):
     async def _run_train_and_rollout(self) -> None:
         """Start the rollout worker (non-blocking) followed by the train worker (blocking)."""
         from aura.trainer.trainer_register.train_register import get_train_method
+        from aura.trainer.config_validation.startup import prepare_train_config_for_dispatch
 
         start_train = get_train_method(train_engine=self.train_engine, work_mode=self.work_mode)
+        dispatched_train_config = prepare_train_config_for_dispatch(
+            self.train_config,
+            self.config_source_map,
+            self.config_validation_run_id,
+            work_mode=self.work_mode if self.train_engine == "verl" and self.config_validation_run_id else None,
+        )
 
         await self._run_method(
             start_method=start_train,
             is_blocking=True,
             work_mode=self.work_mode,
-            train_config=self.train_config,
+            train_config=dispatched_train_config,
             rollout_config=self.rollout_config,
             agent_service=self.agent_service,
             infer_service=self.infer_service,
