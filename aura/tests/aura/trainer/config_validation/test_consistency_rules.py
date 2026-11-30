@@ -21,36 +21,8 @@ from copy import deepcopy
 import pytest
 from omegaconf import OmegaConf
 
-from aura.trainer.config_validation import ValidationContext
-from aura.trainer.config_validation.models import ValidationReport
-from aura.trainer.config_validation.registry import RuleRegistry
-from aura.trainer.config_validation.rules.consistency import build_consistency_rules
+from aura.trainer.config_validation import ConfigValidator, ValidationContext, build_default_registry
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register_many(build_consistency_rules())
-    return registry
 
 MISMATCH_CASES = (
     ("rollout.n", "consistency.train.rollout_n", 4),
@@ -128,6 +100,12 @@ def remove_path(config, path):
     for part in parts[:-1]:
         current = current[part]
     del current[parts[-1]]
+
+
+def test_default_registry_contains_every_consistency_rule():
+    registry = build_default_registry()
+
+    assert len(registry.get_rules({"consistency"})) == 9
 
 
 def test_matching_train_and_rollout_configs_pass_every_rule():

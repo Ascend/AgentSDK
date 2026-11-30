@@ -4,37 +4,11 @@ from dataclasses import replace
 
 import pytest
 
-from aura.trainer.config_validation import ValidationContext, ValidationOptions
+from aura.trainer.config_validation import ConfigValidator, ValidationContext, ValidationOptions, build_default_registry
 from aura.trainer.config_validation.models import ConfigValidationError, Severity
 from aura.trainer.config_validation.registry import RuleRegistry
 from aura.trainer.config_validation.rules.parallelism import build_parallelism_rules
-from aura.trainer.config_validation.models import ValidationReport
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register_many(build_parallelism_rules())
-    return registry
 
 def context(tmp_path, train_tp=4, infer_tp=2, dp=1, heads=32, kv=8, strategy="fsdp2", model_type="qwen3"):
     (tmp_path / "config.json").write_text(json.dumps({
@@ -144,3 +118,40 @@ def test_rule_registration_and_io_classification():
 def test_strict_startup_rejects_invalid_tp(tmp_path):
     with pytest.raises(ConfigValidationError):
         validator().validate_or_raise(context(tmp_path, infer_tp=3))
+
+
+@pytest.mark.parametrize("infer_tp,valid", [(2, True), (3, False)])
+def test_startup_entrypoint_exports_before_strict_rejection(tmp_path, monkeypatch, infer_tp, valid):
+    from aura.trainer.config_validation import startup
+    registry = RuleRegistry()
+    registry.register_many(build_parallelism_rules())
+    monkeypatch.setattr(startup, "build_default_registry", lambda: registry)
+    current = context(tmp_path, infer_tp=infer_tp)
+    report_path = tmp_path / "validation.json"
+    kwargs = dict(rollout_config=current.rollout_config, work_mode=current.work_mode,
+                  scopes={"consistency", "paths"},
+                  options=ValidationOptions(report_path=str(report_path)))
+    if valid:
+        assert startup.validate_startup_config(current.train_config, **kwargs).valid
+    else:
+        with pytest.raises(ConfigValidationError):
+            startup.validate_startup_config(current.train_config, **kwargs)
+    assert json.loads(report_path.read_text(encoding="utf-8"))["valid"] is valid
+
+
+def test_existing_train_tp_equality_rule_remains_enforced(tmp_path):
+    current = context(tmp_path)
+    current.rollout_config["train_tensor_parallel_size"] = 2
+    report = ConfigValidator(build_default_registry()).validate(current, scopes={"consistency"})
+    assert any(issue.rule_id == "consistency.rollout.train_tensor_parallel_size"
+               and issue.severity == Severity.ERROR for issue in report.issues)
+
+
+def test_memory_rules_do_not_read_model_config(tmp_path, monkeypatch):
+    from pathlib import Path
+    current = context(tmp_path)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Memory validation must not read files")
+    monkeypatch.setattr(Path, "open", forbidden)
+    report = validator().validate(current, scopes={"consistency"})
+    assert report.valid and report.duration_ms <= 1000

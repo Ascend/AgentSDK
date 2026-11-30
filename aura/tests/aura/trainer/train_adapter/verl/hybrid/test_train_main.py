@@ -21,6 +21,7 @@ See the Mulan PSL v2 for more details.
 import sys
 import pytest
 import importlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -114,6 +115,7 @@ class TestHybridTrainMain:
         mock_hybrid_trainer = MagicMock()
         mock_hybrid_trainer.init_workers = MagicMock()
         mock_hybrid_trainer.fit = MagicMock()
+        self.mock_hybrid_trainer = mock_hybrid_trainer
 
         # Loggers mock
         mock_logger = MagicMock()
@@ -152,8 +154,15 @@ class TestHybridTrainMain:
         import aura.trainer.train_adapter.verl.hybrid.train_main as tm
         importlib.reload(tm)
 
+        # These unit tests isolate worker orchestration; the real startup guard
+        # is exercised separately with CPU-only repository method bodies.
+        self.validation_patcher = patch.object(tm, "_validate_hybrid_config")
+        self.mock_validate_config = self.validation_patcher.start()
+
         self.HybridTaskRunner = tm.HybridTaskRunner
         self.start_train = tm.start_train
+        self.shutdown_trainer_rollout_servers = tm._shutdown_trainer_rollout_servers
+        self.shutdown_trainer_dataloaders = tm._shutdown_trainer_dataloaders
 
     def teardown_method(self):
         """
@@ -192,3 +201,64 @@ class TestHybridTrainMain:
         Test start_train function executes without errors.
         """
         self.start_train("local", {"key": "value"}, {"key": "value"}, MagicMock(), MagicMock())
+
+    def test_shutdown_trainer_dataloaders_stops_persistent_workers(self):
+        train_iterator = MagicMock()
+        val_iterator = MagicMock()
+        train_dataloader = SimpleNamespace(_iterator=train_iterator)
+        val_dataloader = SimpleNamespace(_iterator=val_iterator)
+        trainer = SimpleNamespace(
+            train_dataloader=train_dataloader,
+            val_dataloader=val_dataloader,
+        )
+
+        self.shutdown_trainer_dataloaders(trainer)
+
+        train_iterator._shutdown_workers.assert_called_once_with()
+        val_iterator._shutdown_workers.assert_called_once_with()
+        assert train_dataloader._iterator is None
+        assert val_dataloader._iterator is None
+
+    def test_shutdown_trainer_rollout_servers_calls_manager(self):
+        rollout_manager = SimpleNamespace(shutdown_servers=MagicMock())
+        trainer = SimpleNamespace(async_rollout_manager=rollout_manager)
+
+        self.shutdown_trainer_rollout_servers(trainer)
+
+        rollout_manager.shutdown_servers.assert_called_once_with()
+
+    def test_shutdown_trainer_rollout_servers_ignores_cleanup_failure(self):
+        rollout_manager = SimpleNamespace(
+            shutdown_servers=MagicMock(side_effect=RuntimeError("cleanup failed"))
+        )
+        trainer = SimpleNamespace(async_rollout_manager=rollout_manager)
+
+        self.shutdown_trainer_rollout_servers(trainer)
+
+        rollout_manager.shutdown_servers.assert_called_once_with()
+
+    def test_run_cleans_dataloaders_when_training_fails(self):
+        train_iterator = MagicMock()
+        self.mock_hybrid_trainer.train_dataloader = SimpleNamespace(_iterator=train_iterator)
+        self.mock_hybrid_trainer.val_dataloader = SimpleNamespace(_iterator=None)
+        self.mock_hybrid_trainer.fit.side_effect = RuntimeError("training failed")
+
+        from omegaconf import OmegaConf
+
+        config = OmegaConf.create(
+            {
+                "actor_rollout_ref": {"model": {"path": "hdfs://test/path", "use_shm": True}},
+                "data": {
+                    "train_files": ["t1"],
+                    "val_files": ["v1"],
+                    "trust_remote_code": True,
+                },
+            }
+        )
+        runner = self.HybridTaskRunner()
+        runner.role_worker_mapping = {"actor": MagicMock()}
+
+        with pytest.raises(RuntimeError, match="training failed"):
+            runner.run(config)
+
+        train_iterator._shutdown_workers.assert_called_once_with()

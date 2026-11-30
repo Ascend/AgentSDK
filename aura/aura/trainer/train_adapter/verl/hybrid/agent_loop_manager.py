@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 import numpy as np
+import ray
 import torch
 from omegaconf import DictConfig
 
@@ -169,6 +170,79 @@ async def generate_trajectory(agent_task: AgentTask, addresses, server_handles) 
         agent_task, mode='Token', addresses=addresses, server_handles=server_handles
     )
     return trajectory
+
+
+def _shutdown_vllm_server_engine(server) -> bool:
+    """Shut down a vLLM engine inside its Ray server actor.
+
+    verl's vLLMHttpServer does not expose a public shutdown actor method in
+    the supported version.  This function is sent to the actor through Ray's
+    ``__ray_call__`` hook so AsyncLLM can release EngineCore processes and IPC
+    resources before the Ray cluster is stopped.
+
+    Returns:
+        True when an engine was shut down, otherwise False.
+    """
+    engine = getattr(server, "engine", None)
+    shutdown = getattr(engine, "shutdown", None)
+    if not callable(shutdown):
+        return False
+
+    shutdown()
+    server.engine = None
+    return True
+
+
+def _shutdown_vllm_servers(server_handles) -> None:
+    """Shut down all vLLM server engines and wait for every Ray call."""
+    shutdown_refs = []
+    for server_handle in server_handles or []:
+        ray_call = getattr(server_handle, "__ray_call__", None)
+        remote = getattr(ray_call, "remote", None)
+        if not callable(remote):
+            logger.warning("Rollout server does not support Ray __ray_call__; skipping graceful shutdown")
+            continue
+        shutdown_refs.append(remote(_shutdown_vllm_server_engine))
+
+    if shutdown_refs:
+        results = ray.get(shutdown_refs)
+        logger.info(
+            "Gracefully shut down %s/%s rollout vLLM engines",
+            sum(bool(item) for item in results),
+            len(results),
+        )
+
+
+def _write_trajectory_file(
+    data_dict: Any,
+    prefix: str,
+    iteration: int,
+    perf_timestamp: float,
+    traj_output_path: str,
+) -> None:
+    """Serialize trajectory data after ensuring its output directory exists."""
+
+    def convert_to_string(value: Any) -> Any:
+        if isinstance(value, torch.Tensor):
+            return str(value.tolist())
+        if isinstance(value, Episode):
+            return {key: convert_to_string(item) for key, item in value.to_dict().items()}
+        if isinstance(value, list):
+            if all(isinstance(item, (int, float, str)) for item in value):
+                return json.dumps(value, ensure_ascii=False)
+            return [convert_to_string(item) for item in value]
+        if isinstance(value, dict):
+            return {key: convert_to_string(item) for key, item in value.items()}
+        return str(value)
+
+    data_str = convert_to_string({"iteration": iteration, prefix: data_dict})
+    output_file = f'rollout_{prefix}_{int(perf_timestamp)}.json'
+    os.makedirs(traj_output_path, exist_ok=True)
+    with open(os.path.join(traj_output_path, output_file), 'a') as file:
+        json.dump(data_str, file, indent=4, ensure_ascii=False)
+        file.write('\n')
+
+    logger.info(f'write_file {output_file} in iteration {iteration} done')
 
 
 async def transform_trajectories_to_batch(config: Any, tokenizer: Any, trajectories: list[dict]) -> DataProto:
@@ -505,6 +579,10 @@ class HybridAgentLoopManager(AgentLoopManager):
         """Clear KV cache on all rollout replicas."""
         self._run_all([replica.clear_kv_cache() for replica in self.rollout_replicas])
 
+    def shutdown_servers(self) -> None:
+        """Gracefully stop vLLM engines before their Ray actors are killed."""
+        _shutdown_vllm_servers(getattr(self, "server_handles", None))
+
     def write_file(self, data_dict: Any, prefix: str) -> None:
         """Serialize trajectory data to a JSON file.
 
@@ -513,28 +591,10 @@ class HybridAgentLoopManager(AgentLoopManager):
             prefix: Filename prefix for the output JSON file.
         """
 
-        def convert_to_string(value: Any) -> Any:
-            if isinstance(value, torch.Tensor):
-                return str(value.tolist())
-            elif isinstance(value, Episode):
-                value = value.to_dict()
-                return {key: convert_to_string(v) for key, v in value.items()}
-            elif isinstance(value, list):
-                if all(isinstance(v, (int, float, str)) for v in value):
-                    return json.dumps(value, ensure_ascii=False)
-                else:
-                    return [convert_to_string(v) for v in value]
-            elif isinstance(value, dict):
-                return {key: convert_to_string(v) for key, v in value.items()}
-            else:
-                return str(value)
-
-        add_iter = {"iteration": self.iteration, f"{prefix}": data_dict}
-        data_str = convert_to_string(add_iter)
-
-        output_file = f'rollout_{prefix}_{int(self.perf_timestamp)}.json'
-        with open(os.path.join(self.traj_output_path, output_file), 'a') as f:
-            json.dump(data_str, f, indent=4, ensure_ascii=False)
-            f.write('\n')
-
-        logger.info(f'write_file {output_file} in iteration {self.iteration} done')
+        _write_trajectory_file(
+            data_dict,
+            prefix,
+            self.iteration,
+            self.perf_timestamp,
+            self.traj_output_path,
+        )

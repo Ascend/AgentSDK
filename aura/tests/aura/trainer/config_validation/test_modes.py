@@ -31,6 +31,7 @@ import yaml
 from aura.trainer.config_validation import ConfigValidationError, ValidationContext
 from aura.trainer.config_validation.launch import validate_launch_config
 from aura.trainer.config_validation.rules.modes import ModeCompatibilityRule
+from aura.trainer.config_validation.startup import validate_startup_config
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -152,6 +153,22 @@ def test_unused_invalid_container_value_stays_a_serializable_warning():
     }))
     issue, = ModeCompatibilityRule().validate(context)
     assert json.loads(json.dumps(issue.to_dict()))["value"] == ["unused/path"]
+
+
+def test_hybrid_ignores_legacy_paths_with_warnings_instead_of_path_io_or_rewrites():
+    train = {"actor_rollout_ref": {"hybrid_engine": True},
+             "extras": {"data_loader": {"train_data_path": "/missing/packed/rl"}},
+             "rollout": {"total_rollout_steps": 3}}
+    rollout = {"infer_tensor_parallel_size": 2, "use_on_policy": False}
+    original = deepcopy((train, rollout))
+    report = validate_startup_config(train, rollout_config=rollout, work_mode="hybrid", scopes={"mode"})
+    assert report.valid
+    assert report.warning_count == 4
+    assert {issue.path for issue in report.issues} == {
+        "train_config.extras.data_loader.train_data_path", "train_config.rollout.total_rollout_steps",
+        "rollout_config.infer_tensor_parallel_size", "rollout_config.use_on_policy",
+    }
+    assert (train, rollout) == original
 
 
 def test_hybrid_shared_fields_and_inherited_verl_defaults_are_not_misreported():

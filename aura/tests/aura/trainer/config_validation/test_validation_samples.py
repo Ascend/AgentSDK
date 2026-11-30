@@ -28,37 +28,10 @@ import pytest
 from omegaconf import OmegaConf
 
 from aura.trainer.config_validation import (
-    ConfigValidationError, RuleRegistry, Severity, ValidationContext,
+    ConfigValidationError, ConfigValidator, RuleRegistry, Severity, ValidationContext, build_default_registry,
 )
 from aura.trainer.config_validation.rules.validation_samples import ValidationSamplesRule, indexed_sample_count
-from aura.trainer.config_validation.models import ValidationReport
-from aura.trainer.config_validation.registry import RuleRegistry
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register(ValidationSamplesRule())
-    return registry
 
 def make_index(tmp_path, count=4, boundaries=2):
     path = tmp_path / "rl_packed_input_ids_document.idx"
@@ -126,6 +99,13 @@ def test_inactive_checks_do_not_open_dataset(tmp_path, monkeypatch, mode, freque
     ctx.train_config["extras"]["data_loader"]["test_data_path"] = path
     monkeypatch.setattr(Path, "open", lambda *a, **kw: pytest.fail("inactive dataset I/O"))
     assert validator().validate(ctx, scopes={"paths"}).issues == ()
+
+
+@pytest.mark.parametrize("requested", [-1, True, "2", 1.5, None])
+def test_invalid_sample_types_remain_errors_in_existing_aura_rule(tmp_path, requested):
+    report = ConfigValidator(build_default_registry()).validate(context(tmp_path, requested), scopes={"aura"})
+    assert any(issue.rule_id == "aura.extras.validate_num_samples" for issue in report.issues)
+    assert not ValidationSamplesRule().is_enabled(context(tmp_path, requested))
 
 
 @pytest.mark.parametrize("failure", ["missing", "permission", "header", "arrays", "dtype"])

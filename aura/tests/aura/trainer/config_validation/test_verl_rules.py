@@ -18,37 +18,9 @@
 
 import pytest
 
-from aura.trainer.config_validation import ValidationContext
-from aura.trainer.config_validation.rules.verl import SUPPORTED_ACTOR_STRATEGIES
-from aura.trainer.config_validation.models import ValidationReport
-from aura.trainer.config_validation.registry import RuleRegistry
-from aura.trainer.config_validation.rules.verl import build_verl_rules
+from aura.trainer.config_validation import ConfigValidator, ValidationContext, build_default_registry
+from aura.trainer.config_validation.rules import SUPPORTED_ACTOR_STRATEGIES
 
-
-class ConfigValidator:
-    def __init__(self, registry):
-        self.registry = registry
-
-    def validate(self, context, scopes=None):
-        return ValidationReport(
-            issues=tuple(issue for rule in self.registry.get_rules(scopes)
-                         if (context.options.show_default_warnings or not rule.default_value_notice)
-                         and rule.is_enabled(context) for issue in rule.validate(context)),
-            sources=context.source_map,
-        )
-
-    def validate_or_raise(self, context, scopes=None):
-        report = self.validate(context, scopes)
-        if report.has_errors:
-            from aura.trainer.config_validation.models import ConfigValidationError
-            raise ConfigValidationError(report)
-        return report
-
-
-def build_default_registry():
-    registry = RuleRegistry()
-    registry.register_many(build_verl_rules())
-    return registry
 
 EXACT_RULE_CASES = (
     ("actor_rollout_ref.actor.strategy", "verl.actor.strategy", "ddp"),
@@ -255,6 +227,49 @@ def test_tensor_parallel_size_rejects_missing_value():
 
     assert [issue.rule_id for issue in report.issues] == ["verl.rollout.tensor_model_parallel_size"]
     assert report.issues[0].value == "<missing>"
+
+
+def test_topology_rule_reports_formula_and_both_evaluated_values():
+    config = valid_config()
+    set_path(config, "actor_rollout_ref.rollout.tensor_model_parallel_size", 4)
+
+    report = validate(config)
+
+    assert [issue.rule_id for issue in report.issues] == ["verl.topology.tp_dp"]
+    issue = report.issues[0]
+    assert "evaluated as 8 == 16" in issue.expected
+    assert issue.value["tensor_model_parallel_size"] == 4
+    assert issue.value["data_parallel_size"] == 2
+    assert issue.value["n_gpus_per_node"] == 8
+    assert issue.value["nnodes"] == 2
+
+
+def test_batch_divisibility_rule_reports_formula_and_remainder():
+    config = valid_config()
+    set_path(config, "data.train_batch_size", 3)
+
+    report = validate(config)
+
+    assert [issue.rule_id for issue in report.issues] == ["verl.topology.train_batch_divisibility"]
+    issue = report.issues[0]
+    assert "remainder is 8" in issue.expected
+    assert issue.value == {"train_batch_size": 3, "rollout_n": 8, "total_npus": 16}
+
+
+def test_composite_rule_reports_mixed_parameter_sources():
+    config = valid_config()
+    set_path(config, "actor_rollout_ref.rollout.tensor_model_parallel_size", 4)
+    report = validate(
+        config,
+        source_map={
+            "train_config.actor_rollout_ref.rollout.tensor_model_parallel_size": "user_explicit",
+            "train_config.actor_rollout_ref.rollout.data_parallel_size": "user_explicit",
+            "train_config.trainer.n_gpus_per_node": "aura_default",
+            "train_config.trainer.nnodes": "aura_default",
+        },
+    )
+
+    assert report.issues[0].source == "mixed"
 
 
 def test_multiple_verl_errors_are_aggregated():
