@@ -1,0 +1,12 @@
+project: Ascend/AgentSDK
+version: "1.0"
+
+directories:
+  - path: "./aura/"
+    type: source
+  - path: "./aura/tests/"
+    type: test
+  - path: "./docs/"
+    type: docs
+  - path: "./aura/third_party/"
+    type: third_party
