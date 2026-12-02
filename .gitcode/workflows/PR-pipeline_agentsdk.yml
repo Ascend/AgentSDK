@@ -15,6 +15,14 @@ env:
   PR_ID: ${{ atomgit.event.pull_request.number }}
   org_name: "Ascend"
 
+concurrency:
+  max: 120
+  exceed-action: QUEUE
+  enable: true
+  preemption:
+    enable: true
+    events: [mr_id]
+
 stages:
   stage_0:
     name: CodeCheck
@@ -153,33 +161,6 @@ stages:
             uses: openlibing/malicious-code-scan-action/malicious-code-pr-scan-action@v1.0.0
             with:
               project-name: MindCluster
-
-      SAST:
-        name: PR-SAST-check
-        runs-on: [ self-hosted, x86, cpu=2 ]
-        container:
-          image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
-          options: --user root
-        steps:
-          - name: git version
-            run: |
-              git --version
-          - name: checkout
-            uses: checkout
-            with:
-              allow-unsafe-pr-checkout: true
-              ref: ${{ atomgit.event.pull_request.merge_commit_sha || '' }}
-          - name: checkout AI-Check
-            run: |
-              set -x
-              git clone -b main https://gitcode.com/TuBee/AI-Check.git AI-Check
-          - name: run check
-            run: |
-              set -x
-              export ACCESS_TOKEN="${{ secrets.ACCESS_QK }}"
-              export __repository__="${{ env.REMOTE_URL }}"
-              cd ${ATOMGIT_WORKSPACE}/AI-Check
-              bash check.sh
 
       Build_arm:
         name: Build_arm

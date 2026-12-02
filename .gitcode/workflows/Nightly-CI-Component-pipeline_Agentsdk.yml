@@ -58,7 +58,7 @@ stages:
         name: Build_nightly_image
         uses: pipelineascode/buildkit-dev/.gitcode/workflows/reusable-build-image.yml@v1.0.1
         with:
-          dockerfile_url: "https://gitcode.com/AscendTest/pytest-infra/blob/main/resources/dockerfile/Dockerfile.mindsdk_agent"
+          dockerfile_url: "https://gitcode.com/Ascend/pytest-infra/blob/main/resources/dockerfile/Dockerfile.mindsdk_agent"
           harbor_registry: "swr.cn-north-4.myhuaweicloud.com"
           harbor_image: "atlas-ci/test-mindsdk-agent-nightly"
           harbor_tag: "${{ jobs.Prepare_tag.outputs.image_tag }}"
