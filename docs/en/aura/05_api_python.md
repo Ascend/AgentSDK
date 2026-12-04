@@ -364,7 +364,7 @@ You must set the `base.conf` file to start the service. This file is located in 
 
 | Parameter Name    | Description                                                                                          |
 |-------------------|------------------------------------------------------------------------------------------------------|
-| work_mode         | Working mode. It can be set to hybrid (co-located mode) or one_step_off (fully asynchronous disaggregation mode), and it must be consistent with the `hosts.conf` settings |
+| work_mode         | Working mode. Valid values are hybrid (co-located mode), one_step_off (one-step asynchronous disaggregation mode), and fully_async (fully asynchronous disaggregation mode). It must be consistent with the `hosts.conf` settings |
 | train_config_name | Training YAML configuration file name                                                                 |
 | infer_config_name | Inference YAML configuration file name. This configuration does not take effect in co-located mode    |
 | monitor_cmd       | Startup script name. The startup script to monitor, which distinguishes the training backend (verl and msrl) |
@@ -385,7 +385,7 @@ The main training configuration file uses the YAML format and mainly contains th
 6. `agent_instances`: agent service instance configuration
 7. `infer_instances`: Inference service instance configuration
 
-> In disaggregation mode (`one_step_off`), a separate inference configuration file (`vllm_infer_*.yaml`)
+> In disaggregation mode (`one_step_off` or `fully_async`), a separate inference configuration file (`vllm_infer_*.yaml`)
 ) drives inference service deployment. For details, see [Inference Service Configuration Parameters](#inference-service-configuration-parameters). The `infer_instances` section in the main configuration file is used only for service discovery and parameter references.
 
 #### `agentic_ai` Configuration
@@ -407,13 +407,13 @@ The main training configuration file uses the YAML format and mainly contains th
 
 | Parameter Name         | Type   | Description              | Constraints                                |
 |-------------|------|---------|-----------------------------------|
-| entrypoints | list | List of task entry points | It contains fields such as `job_type`, `job_name`, and `job_kwargs` |
+| entrypoints | list | List of task entry points | It contains fields such as `job_type`, `job_name`, and `job_kwargs`. The only valid `job_type` value is "verl_train" |
 
 ---
 
 ### Inference Service Configuration Parameters
 
-In disaggregation mode (`one_step_off`), a separate inference configuration file (`vllm_infer_*.yaml`)
+In disaggregation mode (`one_step_off` or `fully_async`), a separate inference configuration file (`vllm_infer_*.yaml`)
 ) drives inference service deployment. For a configuration file example, see the [configs/infer](../../../aura/configs/infer) directory. Before use, modify the following configuration items based on your actual environment:
 
 | Configuration Item | Description       |
@@ -590,7 +590,7 @@ In disaggregation mode (`one_step_off`), a separate inference configuration file
 | name                           | str  | Training service name      | It must be unique. You are advised to use a meaningful name                      |
 | executor_num                   | int  | Number of executors       | It must be an integer greater than 0. The default value is 1                       |
 | executor_kwargs.cluster_mode   | str  | Cluster mode        | Valid values are "hybrid" (co-located) and "one_step_off" (disaggregated)  |
-| executor_kwargs.train_engine   | str  | Training engine        | Valid values are "mindspeed_rl", "verl", and so on. The default value is "verl" |
+| executor_kwargs.train_engine   | str  | Training engine        | The only valid value is "verl". The default value is "verl" |
 | executor_kwargs.train_config   | dict | Training configuration        | It must reference the verl_conf configuration                       |
 | executor_kwargs.rollout_config | dict | Rollout configuration   | The default value is an empty dictionary                               |
 | executor_kwargs.agent_service  | str  | Agent service name   | It must reference name in agent_instances             |
@@ -709,7 +709,7 @@ agentic_ai:
 # DIRECT mode configuration
 direct_conf:
   entrypoints:
-    - job_type: train
+    - job_type: verl_train
       job_name: ${train_instances.0.name}
       job_kwargs: { }
 
@@ -956,9 +956,9 @@ Pulls all LLM call records of a specified session from the TrajProxy service for
 
 **File location**: `aura/runner/agent_engine_wrapper/proxy_client/traj_proxy_client.py`
 
-### 5.3 Black-Box Agent Integration Constraints
+#### 5.3 Black-Box Agent Integration Constraints
 
-#### Constraint 1: Implementing the `POST /v1/chat/completions` HTTP API
+##### Constraint 1: Implementing the `POST /v1/chat/completions` HTTP API
 
 The external agent service must expose the `POST /v1/chat/completions` API to receive the prompts that the training framework sends. The `AgentProxyClient` constructs the request body of this API, which contains fields such as `messages`, `infer_params`, and `infer_url`.
 
@@ -1067,11 +1067,11 @@ async def handle(body: ChatCompletionRequest):
     return {"code": 0}
 ```
 
-#### Constraint 2: The Trajectory Aggregation and Reward Functions Must Match the Signatures
+##### Constraint 2: The Trajectory Aggregation and Reward Functions Must Match the Signatures
 
 Custom implementations of `traj_refine_func`, `res_reward_func`, and `traj_reward_func` must match their respective signatures below. If you omit the trajectory aggregation or trajectory-level reward function, the framework uses the default implementation. If you omit `res_reward_func`, the framework skips custom step-level reward calculation.
 
-##### `traj_refine_func` — Trajectory Aggregation Function
+###### `traj_refine_func` — Trajectory Aggregation Function
 
 **Function description**: Aggregates the raw request and response records (`List[RequestRecord]`) pulled from TrajProxy into a trajectory-level trajectory (`Episode`).
 
@@ -1098,7 +1098,7 @@ def traj_refine_func(
 
 **Reference implementation**: `aura/agents/proxy_agent/math/ozy_traj_refine_reward.py`
 
-##### `traj_reward_func` — Trajectory-Level Reward Function
+###### `traj_reward_func` — Trajectory-Level Reward Function
 
 **Function description**: Computes the final reward for the entire trajectory.
 
@@ -1114,7 +1114,7 @@ def traj_reward_func(
 
 See [default_traj_reward_func](../../../aura/aura/runner/agent_engine_wrapper/vaee/default_traj_reward.py) for the default implementation.
 
-##### `res_reward_func` — Step-Level Result Reward Function
+###### `res_reward_func` — Step-Level Result Reward Function
 
 The engine calls this function for each step. It passes the current step's action and task information as keyword arguments and uses the returned `RewardOutput.reward` as the step reward.
 

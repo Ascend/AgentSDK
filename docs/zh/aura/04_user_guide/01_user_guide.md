@@ -30,7 +30,7 @@ agentic_ai:
 
 direct_conf:
   entrypoints:
-    - job_type: train
+    - job_type: verl_train
       job_name: ${train_instances.0.name}
       job_kwargs: {}
 ```
@@ -150,9 +150,8 @@ verl_conf:
 
 ```python
 import random
-import torch
-from typing import List
-from aura.runner.agent_engine_wrapper.base_engine_wrapper import BaseEngineWrapper, AgentTask, Trajectory
+from aura.runner.agent_engine_wrapper.base_engine_wrapper import BaseEngineWrapper, AgentTask
+from aura.runner.agent_engine_wrapper.base.agent.base_agent import Step, Trajectory
 
 class MockEngineWrapper(BaseEngineWrapper):
     def __init__(
@@ -181,24 +180,21 @@ class MockEngineWrapper(BaseEngineWrapper):
             *args, **kwargs
     ) -> Trajectory:
         """生成模拟轨迹"""
-        mock_data = {
-            "prompt_tokens": torch.tensor([101, 200, 300, 400], dtype=torch.long),
-            "response_tokens": torch.tensor([500, 600, 700], dtype=torch.long),
-            "response_masks": torch.tensor([1, 1, 1], dtype=torch.long),
-            "trajectory_reward": random.uniform(-1, 1),
-            "idx": random.randint(0, 9999),
-            "chat_completions": [
+        step = Step(
+            chat_completions=[
                 {"role": "assistant", "content": "This is a mock response."}
             ],
-            "metrics": {
-                "steps": 3,
-                "reward_time": 0.01,
-                "env_time": 0.05,
-                "llm_time": 0.02,
-                "total_time": 0.08,
-            },
-        }
-        return Trajectory(**mock_data)
+            reward=random.uniform(-1, 1),
+            done=True,
+            step_id=0,
+        )
+        return Trajectory(
+            task=task,
+            steps=[step],
+            reward=step.reward,
+            prompt_id=random.randint(0, 9999),
+            termination_reason="mock",
+        )
 ```
 
 ### 配置使用

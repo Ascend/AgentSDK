@@ -39,7 +39,7 @@ You can quickly build an image from a Dockerfile. The Dockerfile is available in
 Clone the Aura project source code, go to the `docker` directory, and build the image. The following example uses the a3-ubuntu [Dockerfile](../../../docker/aura/Dockerfile.a3.ubuntu):
 
 ```shell
-git clone https://atomgit.com/Ascend/AgentSDK.git
+git clone https://gitcode.com/Ascend/AgentSDK.git
 cd /path/to/AgentSDK/docker/aura
 docker build -f Dockerfile.a3.ubuntu -t your_image_name:your_image_tag .
 ```
