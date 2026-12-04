@@ -11,6 +11,7 @@
   - [Fully Asynchronous Disaggregation of Training and Inference (Fully Async Strategy)](04_user_guide/04_fully_async.md)
   - [Mixed Batch Scheduling](04_user_guide/05_mixed_batch.md)
   - [Custom Agent Integration](04_user_guide/06_custom_agent.md)
+  - [Black-Box Agent Integration](04_user_guide/07_blackbox_agent.md)
 - [Python API Reference](05_api_python.md)
 - [Security Hardening](06_security_hardening.md)
 - [FAQ](07_faq.md)

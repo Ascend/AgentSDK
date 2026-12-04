@@ -45,3 +45,4 @@ Aura 软件架构如**图1**所示。
 - [训推全异步分离（Fully Async 策略）](04_user_guide/04_fully_async.md)：在训推单步异步分离上实现训推完整解耦，训练和推理相差N轮的异步训练
 - [混合批次调度（Mixed Batch Scheduling）](04_user_guide/05_mixed_batch.md)：在训推单步异步分离上实现训推在不同节点上并行执行，训练和推理相差N轮的异步训练
 - [自定义Agent接入指南](04_user_guide/06_custom_agent.md)：将自定义Agent接入Aura训练框架
+- [黑盒Agent接入指南](04_user_guide/07_blackbox_agent.md)：通过黑盒Agent方式将外部Agent服务接入Aura训练框架

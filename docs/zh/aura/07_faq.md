@@ -114,41 +114,6 @@ yaml文件中test_freq参数设置不正确。
 
 将yaml文件中参数test_freq设置为-1，即可禁用验证阶段。
 
-## 提示运行Triton时，utils文件部分字段找不到<a name="faq_005"></a>
-
-**问题现象<a name="faq_005_phenomenon"></a>**
-
-启动脚本后，triton/backends/ascend/utils.py报错找不到RT_LIMIT_TYPE_SIMT_WARP_STACK_SIZE：
-
-```text
-/tmp/tmpaxgs3vq5/npu_utils.cpp:324:3: error: could not convert '{{"LOW_POWER_TIMEOUT", RT_LIMIT_TYPE_LOW_POWER_TIMEOUT}, {"WARP_STACK_SIZE", <expression error>}, {"DVG_WARP_STACK_SIZE", RT_LIMIT_TYPE_SIMT_DVG_WARP_STACK_SIZE}, {"STACK_SIZE", RT_LIMIT_TYPE_STACK_SIZE}}' from '<brace-enclosed initializer list>' to 'const std::unordered_map<std::__cxx11::basic_string<char>, tagRtLimitType>' [repeated 3x across cluster]
-```
-
-**原因分析<a name="faq_005_analysis"></a>**
-
-CANN8.5.1存在该文件，而CANN9.0.0已去除该文件，可通过下面的指令搜索该文件的位置。
-
-```shell
-grep -R RT_LIMIT_TYPE_SIMT_WARP_STACK_SIZE /usr/local/Ascend/ascend-toolkit/latest/include/experiment/runtime/runtime
-```
-
-triton-ascend 3.2.0存在该问题，可以打以下补丁进行修复：
-
-- [triton-ascend_driver.patch](../../../aura/third_party/patch/triton-ascend_driver.patch)
-- [triton-ascend_npu_utils.patch](../../../aura/third_party/patch/triton-ascend_npu_utils.patch)
-
-triton-ascend对应PR：[#1525 补丁修改](https://gitcode.com/Ascend/triton-ascend/pull/1525/diffs)。
-
-**解决方案<a name="faq_005_solution"></a>**
-
-可直接运行提供的脚本一键打补丁：
-
-```bash
-bash /home/work/AgentSDK/docker/aura/patch/patch_triton_ascend.sh
-```
-
-也可手动对triton-ascend 3.2.0该部分进行补丁修改。
-
 ## 提示缺少模块pkg_resources<a name="faq_006"></a>
 
 **问题现象<a name="faq_006_phenomenon"></a>**
@@ -222,29 +187,6 @@ git clone https://github.com/vllm-project/vllm-ascend.git
 cd vllm-ascend
 git checkout fe4cad24e
 export COMPILE_CUSTOM_KERNELS=1 && pip install -v -e .
-```
-
-## 提示缺少libtorch_cuda.so文件<a name="faq_009"></a>
-
-**问题现象<a name="faq_009_phenomenon"></a>**
-
-启动脚本后，出现如下报错信息：
-
-```text
-OSError: libtorch_cuda.so: cannot open shared object file: No such file or directory.
-```
-
-**原因分析<a name="faq_009_analysis"></a>**
-
-调用了CUDA版的torch，在昇腾平台上，要么调用TorchNPU，要么调用CPU版torch，所以需要卸载torch，安装CPU版torch。
-
-**解决方案<a name="faq_009_solution"></a>**
-
-安装CPU版的torch。
-
-```shell
-pip uninstall -y torch torchvision torchaudio
-pip install torch==2.9.0 torchvision==0.24.0 torchaudio==2.9.0 --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ## 提示triton缺少language.target_info模块<a name="faq_010"></a>

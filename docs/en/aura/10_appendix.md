@@ -72,7 +72,8 @@ Aura supports the following Agent backends:
 
 |Agent Backend|Description|
 |--|--|
-|rLLM|An LLM Agent framework based on reinforcement learning that supports tool calling and multi-turn conversations.|
+|rLLM|An LLM Agent framework based on reinforcement learning (white box) that supports tool calling and multi-turn conversations.|
+|vaee|Black-box Agent integration mode that connects external Agent services.|
 
 ## Supported Models
 

@@ -114,41 +114,6 @@ The `test_freq` parameter is set incorrectly in the YAML file.
 
 Set the `test_freq` parameter in the YAML file to -1 to disable the verification step.
 
-## Some Fields in the `utils` File Not Found When Running Triton<a name="faq_005"></a>
-
-**Symptom<a name="faq_005_phenomenon"></a>**
-
-After you start the script, `triton/backends/ascend/utils.py` reports that `RT_LIMIT_TYPE_SIMT_WARP_STACK_SIZE` cannot be found:
-
-```text
-/tmp/tmpaxgs3vq5/npu_utils.cpp:324:3: error: could not convert '{{"LOW_POWER_TIMEOUT", RT_LIMIT_TYPE_LOW_POWER_TIMEOUT}, {"WARP_STACK_SIZE", <expression error>}, {"DVG_WARP_STACK_SIZE", RT_LIMIT_TYPE_SIMT_DVG_WARP_STACK_SIZE}, {"STACK_SIZE", RT_LIMIT_TYPE_STACK_SIZE}}' from '<brace-enclosed initializer list>' to 'const std::unordered_map<std::__cxx11::basic_string<char>, tagRtLimitType>' [repeated 3x across cluster]
-```
-
-**Cause Analysis<a name="faq_005_analysis"></a>**
-
-CANN 8.5.1 contains this file, whereas CANN 9.0.0 has removed it. You can use the following command to search for the location of this file.
-
-```text
-grep -R RT_LIMIT_TYPE_SIMT_WARP_STACK_SIZE /usr/local/Ascend/ascend-toolkit/latest/include/experiment/runtime/runtime
-```
-
-triton-ascend 3.2.0 has this issue. You can apply the following patches to fix it:
-
-- [triton-ascend_driver.patch](../../../aura/third_party/patch/triton-ascend_driver.patch)
-- [triton-ascend_npu_utils.patch](../../../aura/third_party/patch/triton-ascend_npu_utils.patch)
-
-The corresponding PR for triton-ascend: <https://atomgit.com/Ascend/triton-ascend/pull/1525/diffs>
-
-**Solution<a name="faq_005_solution"></a>**
-
-You can directly run the provided script to apply the patches with one click:
-
-```bash
-bash /home/work/AgentSDK/docker/aura/patch/patch_triton_ascend.sh
-```
-
-You can also manually patch this part of triton-ascend 3.2.0.
-
 ## Missing Module `pkg_resources`<a name="faq_006"></a>
 
 **Symptom<a name="faq_006_phenomenon"></a>**
@@ -222,29 +187,6 @@ git clone https://github.com/vllm-project/vllm-ascend.git
 cd vllm-ascend
 git checkout fe4cad24e
 export COMPILE_CUSTOM_KERNELS=1 && pip install -v -e .
-```
-
-## Missing `libtorch_cuda.so` File<a name="faq_009"></a>
-
-**Symptom<a name="faq_009_phenomenon"></a>**
-
-After you start the script, the following error appears:
-
-```text
-OSError: libtorch_cuda.so: cannot open shared object file: No such file or directory.
-```
-
-**Cause Analysis<a name="faq_009_analysis"></a>**
-
-You are calling the CUDA version of torch. On Ascend platforms, call either TorchNPU or the CPU version of torch. Therefore, uninstall torch and install the CPU version of torch.
-
-**Solution<a name="faq_009_solution"></a>**
-
-Install the CPU version of torch.
-
-```text
-pip uninstall -y torch torchvision torchaudio
-pip install torch==2.9.0 torchvision==0.24.0 torchaudio==2.9.0 --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ## Missing `language.target_info` Module in triton<a name="faq_010"></a>

@@ -11,6 +11,7 @@
   - [训推全异步分离（Fully Async 策略）](04_user_guide/04_fully_async.md)
   - [混合批次调度（Mixed Batch Scheduling）](04_user_guide/05_mixed_batch.md)
   - [自定义Agent接入](04_user_guide/06_custom_agent.md)
+  - [黑盒Agent接入](04_user_guide/07_blackbox_agent.md)
 - [Python接口说明](05_api_python.md)
 - [安全加固](06_security_hardening.md)
 - [FAQ](07_faq.md)

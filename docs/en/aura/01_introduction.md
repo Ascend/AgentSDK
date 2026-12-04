@@ -45,3 +45,4 @@ If you are already familiar with the related processes, you can go directly to [
 - [Fully Asynchronous Disaggregation of Training and Inference (Fully Async Strategy)](04_user_guide/04_fully_async.md): Full decoupling of training and inference based on one-step asynchronous disaggregation, with an N-round gap between training and inference in asynchronous training.
 - [Mixed Batch Scheduling](04_user_guide/05_mixed_batch.md): Training and inference run in parallel on different nodes based on one-step asynchronous disaggregation, with an N-round gap between training and inference in asynchronous training.
 - [Custom Agent Integration Guide](04_user_guide/06_custom_agent.md): Integrate custom agents into the Aura training framework.
+- [Black-Box Agent Integration Guide](04_user_guide/07_blackbox_agent.md): Integrate an external agent service into the Aura training framework in black-box mode.

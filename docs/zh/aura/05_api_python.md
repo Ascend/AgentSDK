@@ -364,7 +364,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 
 | 参数名               | 说明                                                                 |
 |-------------------|--------------------------------------------------------------------|
-| work_mode         | 工作模式。可以设置为hybrid（共卡模式）或者设置为one_step_off（全异步分离模式），需与hosts.conf的设置一致 |
+| work_mode         | 工作模式。可选值为hybrid（共卡模式）、one_step_off（训推单步异步分离模式）、fully_async（训推全异步分离模式），需与hosts.conf的设置一致 |
 | train_config_name | 训练yaml配置文件名                                                        |
 | infer_config_name | 推理yaml配置文件名。共卡模式该配置不生效                                             |
 | monitor_cmd       | 启动脚本名。需要监控的启动脚本，用于区分训练后端（verl和msrl）                                |
@@ -385,7 +385,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 6. **agent_instances**: Agent服务实例配置
 7. **infer_instances**: 推理服务实例配置
 
-> 在分离模式（`one_step_off`）下，推理服务由独立的推理配置文件（`vllm_infer_*.yaml`
+> 在分离模式（`one_step_off` 或 `fully_async`）下，推理服务由独立的推理配置文件（`vllm_infer_*.yaml`
 > ）驱动部署，详见 [推理服务配置参数](#推理服务配置参数)。主配置文件中的 `infer_instances` 仅用于服务发现与参数引用。
 
 #### agentic_ai 配置
@@ -407,13 +407,13 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 
 | 参数名         | 类型   | 说明      | 约束                                |
 |-------------|------|---------|-----------------------------------|
-| entrypoints | list | 任务入口点列表 | 包含job_type、job_name、job_kwargs等字段 |
+| entrypoints | list | 任务入口点列表 | 包含job_type、job_name、job_kwargs等字段；job_type可选值为"verl_train" |
 
 ---
 
 ### 推理服务配置参数
 
-分离模式（`one_step_off`）下，推理服务由独立的推理配置文件（`vllm_infer_*.yaml`
+分离模式（`one_step_off` 或 `fully_async`）下，推理服务由独立的推理配置文件（`vllm_infer_*.yaml`
 ）驱动部署。配置文件示例参考 [configs/infer](../../../aura/configs/infer) 目录。使用前请根据实际环境修改以下配置项：
 
 | 配置项                | 说明       |
@@ -590,7 +590,7 @@ python aura/start.py --config-name=${CONFIG_NAME} 2>&1 | tee ${LOG_PATH}/train_u
 | name                           | str  | 训练服务名称      | 必须唯一，建议使用有意义的命名                      |
 | executor_num                   | int  | 执行器数量       | 应为大于0的整数，默认值为1                       |
 | executor_kwargs.cluster_mode   | str  | 集群模式        | 可选值为"hybrid"（共卡）、"one_step_off"（分离）  |
-| executor_kwargs.train_engine   | str  | 训练引擎        | 可选值为"mindspeed_rl"、"verl"等，默认为"verl" |
+| executor_kwargs.train_engine   | str  | 训练引擎        | 可选值为"verl"，默认为"verl" |
 | executor_kwargs.train_config   | dict | 训练配置        | 应引用verl_conf配置                       |
 | executor_kwargs.rollout_config | dict | Rollout配置   | 默认为空字典                               |
 | executor_kwargs.agent_service  | str  | Agent服务名称   | 应引用agent_instances中的name             |
@@ -709,7 +709,7 @@ agentic_ai:
 # DIRECT模式配置
 direct_conf:
   entrypoints:
-    - job_type: train
+    - job_type: verl_train
       job_name: ${train_instances.0.name}
       job_kwargs: { }
 
