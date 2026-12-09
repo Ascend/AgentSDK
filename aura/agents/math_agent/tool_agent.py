@@ -2,7 +2,8 @@
 # coding=utf-8
 # -------------------------------------------------------------------------
 # This file is part of the AgentSDK project.
-# Copyright (c) 2026 Huawei Technologies Co.,Ltd.
+# Copyright (c) 2025 rllm-org. All rights reserved.
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
 #
 # AgentSDK is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
