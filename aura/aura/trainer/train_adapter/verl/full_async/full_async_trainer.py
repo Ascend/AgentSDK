@@ -268,7 +268,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         self.progress_bar.close()
         if self.current_param_version % self.config.trainer.test_freq != 0 or self.local_trigger_step > 1:
             await self._fit_update_weights()
-            await self._fit_validate()
+            self._fit_validate()
         self._fit_save_checkpoint(force=True)
         self.controller.finish_training()
         logger.info("fully async training finished!!!")

@@ -59,28 +59,14 @@ cd /home/work/transformers
 git checkout cc7ab9be508ce6ed3637bba9e50367b29b742dc6
 pip install -v -e .
 
+echo "[build_env] patch verl for vLLM 0.16"
+bash /home/work/AgentSDK/docker/aura/patch/patch_verl.sh
+
 echo "[build_env] 安装 AgentSDK + third_party"
 bash /home/work/AgentSDK/docker/aura/env/build_common.sh
 
 echo "[build_env] patch triton-ascend for CANN 9.0.0"
 bash /home/work/AgentSDK/docker/aura/patch/patch_triton_ascend.sh
-
-echo "[build_env] 安装 uv"
-pip install uv
-
-echo "[build_env] 创建 qwen3_moe 虚拟环境"
-mkdir -p /home/work/model_env
-uv venv /home/work/model_env/qwen3_moe
-
-echo "[build_env] 在虚拟环境中执行 build_qwen3_moe_env.sh"
-cd /home/work/model_env/qwen3_moe
-source bin/activate
-hash -r
-python -m ensurepip --upgrade || true
-python -m pip install -U pip setuptools wheel
-hash -r
-bash /home/work/AgentSDK/docker/aura/env/build_qwen3_moe_env.sh
-deactivate
 
 cd /home/work/AgentSDK/aura
 

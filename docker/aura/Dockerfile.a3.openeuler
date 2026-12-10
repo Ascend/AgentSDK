@@ -51,21 +51,10 @@ RUN cd /home/work/transformers && \
     git checkout cc7ab9be508ce6ed3637bba9e50367b29b742dc6 && \
     pip install -v -e .
 
+RUN bash /home/work/AgentSDK/docker/aura/patch/patch_verl.sh
 RUN bash /home/work/AgentSDK/docker/aura/env/build_common.sh
 RUN bash /home/work/AgentSDK/docker/aura/patch/patch_triton_ascend.sh
 RUN bash /home/work/AgentSDK/docker/aura/patch/patch_vllm_ascend.sh
-
-RUN pip install uv && \
-    mkdir -p /home/work/model_env && \
-    uv venv /home/work/model_env/qwen3_moe && \
-    cd /home/work/model_env/qwen3_moe && \
-    source bin/activate && \
-    hash -r && \
-    python -m ensurepip --upgrade || true && \
-    python -m pip install -U pip setuptools wheel && \
-    hash -r && \
-    bash /home/work/AgentSDK/docker/aura/env/build_qwen3_moe_env.sh && \
-    deactivate
 
 ENV http_proxy="" \
     https_proxy="" \

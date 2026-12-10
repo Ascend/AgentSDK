@@ -344,6 +344,38 @@ class TestAggregateWorker:
         fake_save.assert_called_once_with(ANY, "/out.safetensors")
         q.put.assert_called_once_with(None)
 
+    def test_reverts_training_weight_conversion(self, fake_env):
+        """FSDP aggregation emits checkpoint-compatible HF weight keys."""
+        fake_dcp = fake_env["fake_dcp"]
+        reader_mock = MagicMock()
+        fake_dcp.FileSystemReader.return_value = reader_mock
+        reader_mock.read_metadata.return_value = MagicMock(
+            state_dict_metadata={
+                "fused": MagicMock(
+                    size=10, properties=MagicMock(dtype="float")
+                )
+            }
+        )
+        fake_env["fake_torch"].empty.return_value = "tensor"
+        converted = {"experts.0.weight": "tensor"}
+
+        with patch.object(
+            fake_env["mod"],
+            "_to_hf_checkpoint_state_dict",
+            return_value=converted,
+        ) as mock_convert:
+            q = MagicMock()
+            fake_env["mod"].aggregate_worker(
+                "/shards", "/out.safetensors", q, "config", True
+            )
+
+        mock_convert.assert_called_once_with(
+            {"fused": "tensor"}, "config", True
+        )
+        fake_env["fake_safetensors_torch"].save_file.assert_called_once_with(
+            converted, "/out.safetensors"
+        )
+
     def test_exception_puts_error(self, fake_env):
         """aggregate_worker puts error message on exception."""
         fake_dcp = fake_env["fake_dcp"]

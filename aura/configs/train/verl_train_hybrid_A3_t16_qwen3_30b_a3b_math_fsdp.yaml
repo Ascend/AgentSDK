@@ -84,23 +84,26 @@ verl_conf:
       path: /path/to/models/Qwen3-30B-A3B # 需要修改为模型路径
       use_remove_padding: True
       enable_gradient_checkpointing: True
-      enable_activation_offload: False
+      enable_activation_offload: True
     hybrid_engine: True
     rollout:
       n: 8
+      prompt_length: ${verl_conf.data.max_prompt_length}
+      response_length: ${verl_conf.data.max_response_length}
       name: vllm
       mode: async
       calculate_log_probs: True
       log_prob_use_dynamic_bsz: False
-      tensor_model_parallel_size: 4
-      expert_parallel_size: 8
+      tensor_model_parallel_size: 8
+      expert_parallel_size: 16
       data_parallel_size: ${infer_instances.0.executor_kwargs.engine_kwargs.data_parallel_size}
       log_prob_micro_batch_size_per_gpu: 1
-      gpu_memory_utilization: 0.7
+      gpu_memory_utilization: 0.15
       max_num_seqs: 128
       max_num_batched_tokens: 8192
       max_model_len: 32768
-      free_cache_engine: true
+      free_cache_engine: false
+      enable_sleep_mode: false
       temperature: ${agent_instances.0.executor_kwargs.infer_service_params.temperature}
       agent:
         agent_loop_manager_class: aura.trainer.train_adapter.verl.hybrid.agent_loop_manager.HybridAgentLoopManager
@@ -114,6 +117,8 @@ verl_conf:
       use_dynamic_bsz: False
       optim:
         lr: 1e-6
+        override_optimizer_config:
+          foreach: false
       entropy_coeff: 0.0
       use_kl_loss: False
       calculate_entropy: False
@@ -123,6 +128,7 @@ verl_conf:
       use_rollout_log_probs: False
       fsdp_config:
         strategy: fsdp2
+        model_dtype: bfloat16
         param_offload: true
         optimizer_offload: true
     ref:
@@ -147,6 +153,7 @@ verl_conf:
     resume_from_path: ./ckpt
     test_freq: 1000
     total_epochs: 1000 # RL epoch
+    total_training_steps: ${verl_conf.total_train_steps}
     logger: [ 'console','tensorboard' ]
     rollout_data_dir: ${hydra:runtime.cwd}/weights/rollout_data_dir/
   rollout:
@@ -250,7 +257,7 @@ infer_instances:
         prefill_server_list: []
         decode_server_list: []
         model_name: Qwen3-30B-A3B
-        tensor_parallel_size: 4
+        tensor_parallel_size: 8
         data_parallel_size: 2
         enable_expert_parallel: false
     resource_info: []

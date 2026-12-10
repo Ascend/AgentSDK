@@ -11,7 +11,11 @@ export LD_LIBRARY_PATH=\
 $LD_LIBRARY_PATH:/usr/local/python3.11.14/lib/python3.11/site-packages/torch/lib/:\
 /usr/local/python3.11.14/lib/python3.11/site-packages/torch_npu/lib/
 
-export VLLM_VERSION=0.11.0
+# vLLM-Ascend reads VLLM_VERSION as an override for the installed vLLM version.
+# Unset 0.16.* tags so Hybrid and training workers detect the installed build.
+case "${VLLM_VERSION:-}" in
+  0.16.*) unset VLLM_VERSION ;;
+esac
 export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
 export LOG_WORKLOAD_ENABLE="0"
 

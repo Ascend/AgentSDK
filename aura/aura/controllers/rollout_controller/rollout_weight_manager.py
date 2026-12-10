@@ -42,7 +42,27 @@ def is_empty(path):
     return len(os.listdir(path)) == 0
 
 
-def aggregate_worker(sharded_path, output_file, q):
+def _to_hf_checkpoint_state_dict(state_dict, hf_config, trust_remote_code):
+    """Restore converted training weights to Hugging Face checkpoint format."""
+    if hf_config is None:
+        return state_dict
+
+    try:
+        from transformers import AutoModelForCausalLM
+        from transformers.modeling_utils import revert_weight_conversion
+    except ImportError:
+        return state_dict
+
+    with torch.device("meta"):
+        model = AutoModelForCausalLM.from_config(
+            hf_config, trust_remote_code=trust_remote_code
+        )
+    return revert_weight_conversion(model, state_dict)
+
+
+def aggregate_worker(
+    sharded_path, output_file, q, hf_config=None, trust_remote_code=False
+):
     try:
         storage_reader = dcp.FileSystemReader(sharded_path)
         metadata = storage_reader.read_metadata()
@@ -52,6 +72,9 @@ def aggregate_worker(sharded_path, output_file, q):
                 param_metadata.size, dtype=param_metadata.properties.dtype
             )
         dcp.load(state_dict=full_container, checkpoint_id=sharded_path)
+        full_container = _to_hf_checkpoint_state_dict(
+            full_container, hf_config, trust_remote_code
+        )
         save_file(full_container, output_file)
         q.put(None)
     except Exception as e:
@@ -84,6 +107,7 @@ class RolloutWeightManager:
 
         self.model_name = model_name
         self.model_path = tokenizer_name_or_path
+        self.trust_remote_code = trust_remote_code
         self.hf_config = AutoConfig.from_pretrained(self.model_path, trust_remote_code=trust_remote_code)
         ep_mode_env = os.getenv("ONE_STEP_OFF_EP_MODE", 'false')
         self.one_step_off_ep_mode = ep_mode_env == 'true'
@@ -201,7 +225,16 @@ class RolloutWeightManager:
 
     def aggregate_hf_weights(self, sharded_path, output_file):
         q = Queue()
-        p = Process(target=aggregate_worker, args=(sharded_path, output_file, q))
+        p = Process(
+            target=aggregate_worker,
+            args=(
+                sharded_path,
+                output_file,
+                q,
+                self.hf_config,
+                self.trust_remote_code,
+            ),
+        )
         self.logger.info(f"aggregate weights, sharded_path: {sharded_path}, output_file: {output_file}")
         p.start()
         p.join(timeout=AGGREGATE_TIMEOUT)

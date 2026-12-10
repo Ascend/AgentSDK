@@ -321,8 +321,19 @@ async def transform_trajectories_to_batch(config: Any, tokenizer: Any, trajector
     input_ids_list = torch.concat([prompts_batch, response_batch], dim=1)
 
     traj_mask = torch.nn.utils.rnn.pad_sequence(all_masks_list, batch_first=True, padding_value=0)
-    trajectory_batch = torch.concat([prompts_batch, response_batch], dim=1)
-    attention_mask = torch.where(trajectory_batch != tokenizer.pad_token_id, 1, 0)
+    # Real EOS tokens may share the padding ID. Mask only the padding we
+    # added, so EOS remains an attended token with a trainable log-probability.
+    prompt_attention_mask = torch.nn.utils.rnn.pad_sequence(
+        [torch.ones_like(tokens) for tokens in all_initial_tokens_list],
+        batch_first=True,
+        padding_value=0,
+    ).flip(dims=[1])
+    response_attention_mask = torch.nn.utils.rnn.pad_sequence(
+        [torch.ones_like(tokens) for tokens in all_response_tokens_list],
+        batch_first=True,
+        padding_value=0,
+    )
+    attention_mask = torch.cat([prompt_attention_mask, response_attention_mask], dim=1)
 
     position_ids = (torch.cumsum(attention_mask, dim=1) - 1) * attention_mask
 

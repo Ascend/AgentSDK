@@ -104,7 +104,7 @@ class FakeTensor:
             return 4
         return 4
 
-    def to(self, dtype, copy=False):
+    def to(self, dtype, copy=False, **kwargs):
         return FakeTensor(self.shape, dtype=dtype, device=self.device.type, contiguous=True)
 
     def is_contiguous(self):
@@ -634,7 +634,7 @@ class TestCustomWorkerExtensions(unittest.TestCase):
         self.assertEqual(moved, 0)
 
     def test_custom_worker_extensions_update_weights_use_hf_true(self):
-        """Update weights using HuggingFace format (load_weights on model)."""
+        """Use vLLM's layerwise reload API when it is available."""
         torch = sys.modules["torch"]
 
         obj = self.target_mod.CustomWorkerExtensions()
@@ -653,19 +653,67 @@ class TestCustomWorkerExtensions(unittest.TestCase):
             with patch("os.scandir") as mock_scandir:
                 mock_scandir.return_value.__enter__.return_value = [entry]
 
+                source_tensor = torch.ones((2, 2))
                 fake_safe_open = sys.modules["safetensors.torch"].safe_open
-                fake_safe_open.return_value = FakeSafeOpenCtx({"w": torch.ones((2, 2))})
+                fake_safe_open.return_value = FakeSafeOpenCtx({"w": source_tensor})
 
                 fake_get_dev = sys.modules["verl.utils.device"].get_torch_device
                 fake_get_dev.return_value.current_device.return_value = "cpu"
 
-                patch_loader = sys.modules["verl.utils.vllm.patch"].patch_vllm_moe_model_weight_loader
+                loaded_weights = []
+                obj.model_runner.reload_weights.side_effect = (
+                    lambda **kwargs: loaded_weights.extend(
+                        kwargs["weights_iterator"]
+                    )
+                )
+                moved = obj.update_weights("tmp", "dir")
+
+                obj.model_runner.reload_weights.assert_called_once()
+                kwargs = obj.model_runner.reload_weights.call_args.kwargs
+                self.assertTrue(kwargs["is_checkpoint_format"])
+                self.assertIn("weights_iterator", kwargs)
+                self.assertIs(loaded_weights[0][1], source_tensor)
+                fake_model.load_weights.assert_not_called()
+
+        self.assertEqual(moved, 0)
+
+    def test_custom_worker_extensions_update_weights_use_hf_fallback(self):
+        """Keep the direct model loader path for older vLLM versions."""
+        torch = sys.modules["torch"]
+
+        obj = self.target_mod.CustomWorkerExtensions()
+        obj.rank = 0
+
+        fake_model = MagicMock()
+        obj.model_runner = MagicMock(model=fake_model, reload_weights=None)
+
+        entry = MagicMock()
+        entry.is_file.return_value = True
+        entry.name = "x.safetensors"
+        entry.path = "/tmp/x.safetensors"
+
+        with patch.dict("os.environ", {"RL_TRAIN_BACKEND": "verl"}):
+            with patch("os.scandir") as mock_scandir:
+                mock_scandir.return_value.__enter__.return_value = [entry]
+                source_tensor = torch.ones((2, 2))
+                fake_safe_open = sys.modules["safetensors.torch"].safe_open
+                fake_safe_open.return_value = FakeSafeOpenCtx(
+                    {"w": source_tensor}
+                )
+                patch_loader = sys.modules[
+                    "verl.utils.vllm.patch"
+                ].patch_vllm_moe_model_weight_loader
+                loaded_weights = []
+                fake_model.load_weights.side_effect = (
+                    lambda weights: loaded_weights.extend(weights)
+                )
 
                 moved = obj.update_weights("tmp", "dir")
-                self.assertEqual(moved, 0)
 
-                patch_loader.assert_called_once_with(fake_model)
-                fake_model.load_weights.assert_called_once()
+        self.assertEqual(moved, 0)
+        patch_loader.assert_called_once_with(fake_model)
+        fake_model.load_weights.assert_called_once()
+        self.assertIsNot(loaded_weights[0][1], source_tensor)
 
     def test_custom_worker_extensions_update_weights_use_hf_false(self):
         """Update weights using threaded NPU loading."""

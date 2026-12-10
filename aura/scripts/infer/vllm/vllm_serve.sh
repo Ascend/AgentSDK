@@ -358,6 +358,12 @@ function start_vllm_serve_hybrid_opt()
 ########################################
 # 启动 vLLM 服务
 ########################################
+# The deployment version selects Aura's patch set. Ascend also reads this
+# variable as an override for the installed vLLM version. The pinned 0.16
+# development build needs its actual version to select the MoE runner API.
+case "${VLLM_VERSION:-}" in
+  0.16.*) unset VLLM_VERSION ;;
+esac
 echo "========USE_PD:$USE_PD, 1:PD separate, 0:PD hybrid"
 if [ "$USE_PD" -eq 1 ];then
   start_vllm_serve_separate
