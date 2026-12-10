@@ -438,10 +438,15 @@ class CustomWorkerExtensions:
         device_str = f"{get_device_name()}:{get_device_id()}"
         logger.info(f" >>> {device_str=}")
 
-        transpose_shape = os.getenv("TRANSPOSE_EXPERT_SHAPE", "false")
+        reload_weights = getattr(self.model_runner, "reload_weights", None)
+        use_layerwise_reload = callable(reload_weights)
+        transpose_shape = (
+            os.getenv("TRANSPOSE_EXPERT_SHAPE", "false") == "true"
+            and not use_layerwise_reload
+        )
         logger.info(f" >>> transpose_shape={transpose_shape}")
 
-        def iter_weights():
+        def iter_weights(move_to_device):
             for fp in files:
                 logger.info(f"start load weights from file: {fp}")
                 with safe_open(fp, framework="pt") as f:
@@ -449,23 +454,31 @@ class CustomWorkerExtensions:
                         cpu_tensor = f.get_tensor(k)
                         _vocab_size_check(k, cpu_tensor)
 
-                        device_tensor = cpu_tensor.to(device_str, non_blocking=False)
-                        if "experts" in k and len(device_tensor.shape) == 3 and transpose_shape == "true":
+                        loaded_tensor = cpu_tensor
+                        if move_to_device:
+                            loaded_tensor = cpu_tensor.to(device_str, non_blocking=False)
+                        if "experts" in k and len(loaded_tensor.shape) == 3 and transpose_shape:
                             if "down_proj" in k or "up_proj" in k or "gate_proj" in k:
-                                device_tensor = device_tensor.transpose(1, 2).contiguous()
+                                loaded_tensor = loaded_tensor.transpose(1, 2).contiguous()
 
-                        yield k, device_tensor
+                        yield k, loaded_tensor
 
                         del cpu_tensor
             import gc
 
             gc.collect()
 
-        inference_model = self.model_runner.model
-        from verl.utils.vllm.patch import patch_vllm_moe_model_weight_loader
+        if use_layerwise_reload:
+            reload_weights(
+                weights_iterator=iter_weights(move_to_device=False),
+                is_checkpoint_format=True,
+            )
+        else:
+            inference_model = self.model_runner.model
+            from verl.utils.vllm.patch import patch_vllm_moe_model_weight_loader
 
-        patch_vllm_moe_model_weight_loader(inference_model)
-        inference_model.load_weights(iter_weights())
+            patch_vllm_moe_model_weight_loader(inference_model)
+            inference_model.load_weights(iter_weights(move_to_device=True))
 
         cost = time.perf_counter() - start
         logger.info(f"|perf-stat|train| weight update completed: {self.rank=}, cost={cost:.2f}s")

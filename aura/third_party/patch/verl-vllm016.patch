@@ -1,0 +1,147 @@
+diff --git a/verl/workers/rollout/vllm_rollout/utils.py b/verl/workers/rollout/vllm_rollout/utils.py
+--- a/verl/workers/rollout/vllm_rollout/utils.py
++++ b/verl/workers/rollout/vllm_rollout/utils.py
+@@ -56,6 +56,40 @@ VLLM_LORA_PATH = "simon_lora_path"
+ VLLM_ASCEND_REQUIRED_ENV_VARS = {"VLLM_ALL2ALL_BACKEND": "flashinfer_all2allv", "VLLM_ASCEND_ENABLE_NZ": "0"}
+
+
++def _get_local_expert_ids(model):
++    """Map each expert module name to the global experts hosted by this rank."""
++    local_experts = {}
++    for module_name, module in model.named_modules():
++        expert_map = getattr(module, "_expert_map", None)
++        if expert_map is None:
++            continue
++        local_experts[module_name] = {
++            expert_id
++            for expert_id, local_id in enumerate(expert_map.cpu().tolist())
++            if local_id >= 0
++        }
++    return local_experts
++
++
++def _filter_nonlocal_moe_weights(weights, local_experts):
++    """Drop expert weights that the current EP rank cannot load."""
++    if not local_experts:
++        return weights
++
++    filtered = []
++    marker = ".mlp.experts."
++    for name, tensor in weights:
++        if marker in name:
++            prefix, suffix = name.split(marker, 1)
++            expert_id, separator, _ = suffix.partition(".")
++            module_name = f"{prefix}{marker[:-1]}"
++            if separator and expert_id.isdigit() and module_name in local_experts:
++                if int(expert_id) not in local_experts[module_name]:
++                    continue
++        filtered.append((name, tensor))
++    return filtered
++
++
+ def set_death_signal():
+     """Kill the current process when the parent process exits."""
+     if platform.system() != "Linux":
+@@ -193,6 +227,8 @@ class vLLMColocateWorkerExtension:
+             self.model_runner.vllm_config
+         )
+
++        use_layerwise_reload = False
++        local_experts = {}
+         if self._is_qat_model:
+             # QAT (compressed-tensors): Prepare for weight loading BEFORE receiving any buckets
+             from verl.utils.qat import prepare_qat_for_load_weights
+@@ -205,8 +241,19 @@ class vLLMColocateWorkerExtension:
+             prepare_modelopt_for_weight_reload(self.model_runner.model, device=self.device)
+             logger.info("ModelOpt: prepare_modelopt_for_weight_reload completed")
+         elif use_standard_weight_load:
+-            # Re-apply here because async IPC weight sync can happen long after init and lose MoE weight_loader attrs.
+-            patch_vllm_moe_model_weight_loader(self.model_runner.model)
++            model = self.model_runner.model
++            local_experts = _get_local_expert_ids(model)
++            use_layerwise_reload = callable(
++                getattr(self.model_runner, "reload_weights", None)
++            )
++            if use_layerwise_reload:
++                from vllm.model_executor.model_loader.reload import initialize_layerwise_reload
++
++                initialize_layerwise_reload(model)
++                logger.info("Initialized vLLM layerwise weight reload")
++            else:
++                # Older vLLM releases do not expose layerwise reload metadata.
++                patch_vllm_moe_model_weight_loader(model)
+
+         assert self.device is not None
+         receiver = BucketedWeightReceiver(
+@@ -216,7 +263,9 @@ class vLLMColocateWorkerExtension:
+         )
+         receiver.receive_weights(
+             on_bucket_received=lambda weights: self._update_weights(
+-                weights, peft_config=peft_config, base_sync_done=base_sync_done
++                _filter_nonlocal_moe_weights(weights, local_experts),
++                peft_config=peft_config,
++                base_sync_done=base_sync_done,
+             )
+         )
+
+@@ -233,11 +282,16 @@ class vLLMColocateWorkerExtension:
+             logger.info("ModelOpt QAT: process_weights_after_loading completed")
+         elif use_standard_weight_load:
+             # Some post-load transforms are non-idempotent; run once after all buckets.
+-            from vllm.model_executor.model_loader.utils import process_weights_after_loading
+-
+             model = self.model_runner.model
+             model_config = self.model_runner.vllm_config.model_config
+-            process_weights_after_loading(model, model_config, self.device)
++            if use_layerwise_reload:
++                from vllm.model_executor.model_loader.reload import finalize_layerwise_reload
++
++                finalize_layerwise_reload(model, model_config)
++            else:
++                from vllm.model_executor.model_loader.utils import process_weights_after_loading
++
++                process_weights_after_loading(model, model_config, self.device)
+
+     def _update_weights(self, weights: list[tuple[str, torch.Tensor]], peft_config: dict, base_sync_done: bool):
+         if peft_config and base_sync_done:
+diff --git a/verl/workers/rollout/vllm_rollout/vllm_rollout.py b/verl/workers/rollout/vllm_rollout/vllm_rollout.py
+--- a/verl/workers/rollout/vllm_rollout/vllm_rollout.py
++++ b/verl/workers/rollout/vllm_rollout/vllm_rollout.py
+@@ -58,6 +58,28 @@ def _check_vllm_version_for_sleep_level():
+     return vs.parse(current_version) >= vs.parse(minver)
+
+
++async def _iter_vllm_compatible_moe_params(weights):
++    """Expand Transformers 5 packed MoE tensors to vLLM checkpoint keys."""
++    from verl.workers.rollout.utils import ensure_async_iterator
++
++    async for name, tensor in ensure_async_iterator(weights):
++        if name.endswith(".mlp.experts.gate_up_proj") and tensor.dim() == 3:
++            gate, up = tensor.chunk(2, dim=1)
++            base = name.removesuffix(".gate_up_proj")
++            for expert_id in range(tensor.size(0)):
++                yield f"{base}.{expert_id}.gate_proj.weight", gate[expert_id].contiguous()
++                yield f"{base}.{expert_id}.up_proj.weight", up[expert_id].contiguous()
++            continue
++
++        if name.endswith(".mlp.experts.down_proj") and tensor.dim() == 3:
++            base = name.removesuffix(".down_proj")
++            for expert_id in range(tensor.size(0)):
++                yield f"{base}.{expert_id}.down_proj.weight", tensor[expert_id].contiguous()
++            continue
++
++        yield name, tensor
++
++
+ class ServerAdapter(BaseRollout):
+     """
+     vLLM server adapter used in native async mode, serve as a client to request vLLM server
+@@ -169,6 +191,8 @@ class ServerAdapter(BaseRollout):
+             bucket_size_mb=bucket_size_mb,
+             use_shm=self.use_shm,
+         )
++        if not (kwargs.get("peft_config") is not None and kwargs.get("base_sync_done", False)):
++            weights = _iter_vllm_compatible_moe_params(weights)
+         await sender.async_send_weights(weights)
+
+         if future is not None:

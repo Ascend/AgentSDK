@@ -36,6 +36,11 @@ setup(
     version='5.0.0',
     packages=find_packages(),
     install_requires=parse_requirements('requirements.txt'),
+    entry_points={
+        'vllm.general_plugins': [
+            'aura_ascend_sampler = aura.runner.infer_adapter.vllm.sampler_patch:register',
+        ],
+    },
     classifiers=[
         'Programming Language :: Python :: 3',
         'License :: OSI Approved :: MIT License',
