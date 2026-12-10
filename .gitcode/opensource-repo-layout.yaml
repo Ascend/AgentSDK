@@ -8,5 +8,29 @@ directories:
     type: test
   - path: "./docs/"
     type: docs
+  - path: "./README.md"
+    type: docs
+  - path: "./README_en.md"
+    type: docs
+  - path: "./contributing.md"
+    type: docs
+  - path: "./Third_Party_Open_Source_Software_Notice.md"
+    type: docs
+  - path: "./aura/README.md"
+    type: docs
+  - path: "./aura/README_en.md"
+    type: docs
+  - path: "./docker/aura/OVERVIEW.md"
+    type: docs
+  - path: "./docker/aura/OVERVIEW.zh.md"
+    type: docs
+  - path: "./docker/aura/supported_tags.md"
+    type: docs
+  - path: "./aura/configs/README.md"
+    type: docs
+  - path: "./aura/scripts/README.md"
+    type: docs
   - path: "./aura/third_party/"
     type: third_party
+  - path: "./aura/examples/"
+    type: examples
