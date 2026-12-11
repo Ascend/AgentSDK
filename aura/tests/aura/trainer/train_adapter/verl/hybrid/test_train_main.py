@@ -43,16 +43,6 @@ class TestHybridTrainMain:
         mock_ray = MagicMock()
         mock_ray.remote = lambda cls: cls
 
-        mock_omega = MagicMock()
-        mock_omega.to_container.return_value = {}
-        mock_omega.resolve = MagicMock()
-
-        mock_socket = MagicMock()
-        mock_socket.gethostname.return_value = "test-host"
-
-        mock_os = MagicMock()
-        mock_os.getpid.return_value = 12345
-
         mock_fs = MagicMock()
         mock_fs.copy_to_local.return_value = "/local/path"
 
@@ -125,9 +115,6 @@ class TestHybridTrainMain:
         # Patch sys.modules
         self.mock_modules = {
             "ray": mock_ray,
-            "omegaconf": MagicMock(OmegaConf=mock_omega),
-            "socket": mock_socket,
-            "os": mock_os,
             "verl": mock_verl,
             "verl.trainer": mock_trainer,
             "verl.trainer.main_ppo": mock_main_ppo,
@@ -176,25 +163,38 @@ class TestHybridTrainMain:
         """
         Test running HybridTaskRunner.run with a sample config.
         """
-        from omegaconf import OmegaConf
-
         config_dict = {
             "actor_rollout_ref": {
                 "model": {"path": "hdfs://test/path", "use_shm": True}
             },
             "data": {
-                "train_files": ["t1"],
-                "val_files": ["v1"],
+                "train_files": ["hdfs://test/train.parquet"],
+                "val_files": ["hdfs://test/validation.parquet"],
                 "trust_remote_code": True,
             },
             "reward_model": {"reward_kwargs": {"p": 1}},
+            "extras": {"data_loader": {"format": "parquet"}},
         }
 
-        config = OmegaConf.create(config_dict)
+        config = RealOmegaConf.create(config_dict)
         runner = self.HybridTaskRunner()
         runner.role_worker_mapping = {"actor": MagicMock()}
 
         runner.run(config)
+
+        self.module.create_rl_dataset.assert_has_calls([
+            call(config.data.train_files, config.data, self.mock_tokenizer,
+                 self.mock_processor, is_train=True, max_samples=-1),
+            call(config.data.val_files, config.data, self.mock_tokenizer,
+                 self.mock_processor, is_train=False, max_samples=-1),
+        ])
+        assert self.module.create_rl_dataset.call_count == 2
+        trainer_options = self.module.HybridTrainer.call_args.kwargs
+        assert trainer_options["collate_fn"] is self.mock_collate
+        assert trainer_options["tokenizer"] is self.mock_tokenizer
+        assert trainer_options["processor"] is self.mock_processor
+        self.mock_hybrid_trainer.init_workers.assert_called_once_with()
+        self.mock_hybrid_trainer.fit.assert_called_once_with()
 
     def test_start_train(self):
         """

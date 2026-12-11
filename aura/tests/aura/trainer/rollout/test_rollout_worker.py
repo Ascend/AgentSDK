@@ -1671,5 +1671,41 @@ class TestRolloutWorker(TestRolloutWorkerUtils):
         self.assertEqual(reload_calls, [2])
 
 
+    def test_reload_waits_for_submitted_trajectories(self):
+        import asyncio
+
+        worker = self.rollout_worker
+        worker.sample_queue = MagicMock()
+        worker.sample_queue.get_queue_size.remote = AsyncMock(return_value=0)
+        worker.rollout_engine.update_weights = AsyncMock()
+
+        async def run():
+            finished = asyncio.Event()
+            task = asyncio.create_task(finished.wait())
+            worker._trajectory_tasks = {task}
+            reload_task = asyncio.create_task(worker._load_weights_fully_async(3))
+            await asyncio.sleep(0)
+            worker.rollout_engine.update_weights.assert_not_awaited()
+            finished.set()
+            await reload_task
+            worker.rollout_engine.update_weights.assert_awaited_once()
+            self.assertEqual(worker.current_weights_version, 3)
+
+        asyncio.run(run())
+
+    def test_reload_failure_keeps_previous_version(self):
+        import asyncio
+
+        worker = self.rollout_worker
+        worker._trajectory_tasks = set()
+        worker.current_weights_version = 2
+        worker.rollout_weight_version = 2
+        worker.rollout_engine.update_weights = AsyncMock(side_effect=RuntimeError("cache reset failed"))
+        with self.assertRaisesRegex(RuntimeError, "cache reset failed"):
+            asyncio.run(worker._load_weights_fully_async(3))
+        self.assertEqual(worker.current_weights_version, 2)
+        self.assertEqual(worker.rollout_weight_version, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

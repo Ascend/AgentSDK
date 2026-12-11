@@ -42,6 +42,8 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
     OmegaConf.update(train_config, "extras.work_mode", work_mode, force_add=True)
     from aura.trainer.rollout.rollout_service import start_fully_async_rollout
     from aura.controllers.rollout_controller.sample_queue import create_sample_queue
+    from aura.trainer.train_adapter.verl.data.format_resolver import synchronize_data_optimized
+    synchronize_data_optimized(train_config, rollout_config, work_mode)
 
     from aura.memory.replay.config import replay_ratio
     if replay_ratio(train_config) > 0:

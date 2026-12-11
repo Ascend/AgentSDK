@@ -24,6 +24,7 @@ import unittest
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 # Ensure aura package is importable when tests run from repo root
@@ -107,6 +108,7 @@ def _make_train_config(ppo_mini_batch_size=8, async_conf=None):
     cfg = MagicMock()
     cfg.actor_rollout_ref.actor.ppo_mini_batch_size = ppo_mini_batch_size
     cfg.async_training = async_conf if async_conf is not None else _make_async_conf()
+    cfg.extras = SimpleNamespace(data_loader={"data_optimized": False})
     return cfg
 
 
@@ -259,7 +261,7 @@ class TestStartTrainIntegration(unittest.TestCase):
         return ("local", train_config, rollout_config, MagicMock(), MagicMock())
 
     def test_raises_when_async_training_missing(self):
-        cfg = MagicMock(spec=[])
+        cfg = SimpleNamespace(extras=SimpleNamespace(data_loader={"data_optimized": False}))
         args = self._build_full_call_args(train_config=cfg)
         # Mock the rollout/sample_queue modules in sys.modules so start_train's
         # ``from ... import ...`` does not trigger real torch import.
@@ -285,6 +287,8 @@ class TestStartTrainIntegration(unittest.TestCase):
             mock_sq_module.create_sample_queue.assert_called_once()
             mock_rollout_module.start_fully_async_rollout.options.assert_called_once()
             mock_verl.trainer.main_ppo.run_ppo.assert_called_once()
+            self.assertIs(args[1].extras.data_loader["data_optimized"], False)
+            self.assertIs(args[2]["data_optimized"], False)
 
     def test_full_pipeline_injects_max_required_into_dict(self):
         rollout_config = {}

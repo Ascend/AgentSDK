@@ -21,14 +21,15 @@
 import sys
 import unittest
 import threading
+import torch  # Keep PyTorch extension modules outside temporary sys.modules patches.
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch, MagicMock
 
 # Ensure aura package is importable when tests run from repo root
 AURA_SRC = str(Path(__file__).resolve().parents[6])
 if AURA_SRC not in sys.path:
     sys.path.insert(0, AURA_SRC)
-
 
 # Create mock objects
 mock_ray = MagicMock()
@@ -74,6 +75,7 @@ mock_param_sync = MagicMock()
 mock_train_controller = MagicMock()
 mock_data_manager = MagicMock()
 mock_default_train_dataloader = MagicMock()
+mock_parquet_dataloader = MagicMock()
 
 # Mock necessary classes and methods
 mock_fsdp_detach_actor_worker = MagicMock()
@@ -155,6 +157,17 @@ def test_validation_metadata_reaches_runner_stage_and_is_removed():
 
 class TestFullyAsyncTaskRunner(unittest.TestCase):
     def setUp(self):
+        # _create_trainer probes an optional named Ray queue. Isolate that
+        # collaborator so this unit test cannot connect to a live Ray cluster.
+        sample_queue = ModuleType('aura.controllers.rollout_controller.sample_queue')
+        self.queue_lookup = MagicMock(side_effect=ValueError('No optional sample queue'))
+        sample_queue.get_sample_queue = self.queue_lookup
+        queue_patcher = patch.dict(sys.modules, {
+            'aura.controllers.rollout_controller.sample_queue': sample_queue,
+        })
+        queue_patcher.start()
+        self.addCleanup(queue_patcher.stop)
+
         # Create test instance
         self.task_runner = FullyAsyncTaskRunner()
         self.validation_patcher = patch.object(train_main_module, '_validate_fully_async_config')
@@ -177,13 +190,14 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
         self.mock_config.extras.data_loader = MagicMock()
         self.mock_config.extras.data_loader.global_batch_size = 32
         self.mock_config.extras.data_loader.train_iters = 1000
+        self.mock_config.extras.data_loader.get.side_effect = lambda key, default=None: False if key == "data_optimized" else default
         self.mock_config.extras.weight_save_dir = '/tmp/test_weights'
         self.mock_config.extras.delta = 0.1
         self.mock_config.extras.consumed_train_samples = 0
         self.mock_config.trainer = MagicMock()
         self.mock_config.trainer.resume_mode = 'disable'
         self.mock_config.trainer.device = 'cpu'
-        self.mock_config.trainer.get.return_value = True
+        self.mock_config.trainer.get.side_effect = lambda key, default=None: "disable" if key == "resume_mode" else True
 
         # Mock tokenizer and processor
         self.mock_tokenizer = MagicMock()
@@ -199,6 +213,30 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
         self.assertFalse(self.task_runner.running)
         self.assertEqual(self.task_runner.components, {})
         self.assertIsInstance(self.task_runner.shutdown_event, threading.Event)
+
+    def test_controller_and_rollout_share_resolved_optimized_mode(self):
+        from omegaconf import OmegaConf
+        from aura.trainer.train_adapter.verl.data.format_resolver import synchronize_data_optimized
+
+        for mode, expected in (("one_step_off", True), ("fully_async", False), ("dummy_train", False)):
+            for explicit in (False, True):
+                with self.subTest(mode=mode, explicit=explicit):
+                    loader = {"global_batch_size": 32, "train_iters": 1000}
+                    if explicit:
+                        loader["data_optimized"] = True
+                    self.mock_config.extras.data_loader = OmegaConf.create(loader)
+                    rollout = OmegaConf.create({"data_optimized": True})
+                    synchronize_data_optimized(self.mock_config, rollout, mode)
+                    with patch.dict(sys.modules, {
+                        'aura.controllers.train_controller.train_controller': mock_train_controller,
+                        'aura.trainer.train_adapter.verl.data.parquet_dataloader': mock_parquet_dataloader,
+                    }):
+                        start_train_controller(None, self.mock_config)
+                    self.assertEqual(mock_train_controller.TrainController.call_args.kwargs['data_optimized'], expected)
+                    self.assertEqual(self.mock_config.extras.data_loader.data_optimized, expected)
+                    self.assertEqual(rollout.data_optimized, expected)
+                    self.assertEqual(self.mock_config.extras.data_loader.runtime_work_mode, mode)
+        mock_train_controller.TrainController.reset_mock()
 
     def test_run(self):
         # Mock _initialize_components and _run_training_loop methods
@@ -224,6 +262,7 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
             'aura.trainer.train_adapter.verl.full_async.param_sync': mock_param_sync,
             'aura.controllers.train_controller.train_controller': mock_train_controller,
             'aura.data_manager.data_manager': mock_data_manager,
+            'aura.trainer.train_adapter.verl.data.parquet_dataloader': mock_parquet_dataloader,
             'aura.trainer.train_adapter.mindspeed_rl.utils.default_train_dataloader': mock_default_train_dataloader
         }):
             # Call _initialize_components method
@@ -248,11 +287,20 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
             trainer_actor.set_total_train_steps.remote.assert_called_once_with(1000)
             trainer_actor.set_data_manager.remote.assert_called_once_with(mock_data_manager_instance)
             trainer_actor.set_controller.remote.assert_called_once_with(mock_train_controller_instance)
+            self.queue_lookup.assert_called_once_with()
+            trainer_actor.set_sample_queue.remote.assert_not_called()
 
             # Verify creation of ParameterSynchronizer
 
             # Verify creation of TrainController
             mock_train_controller.TrainController.assert_called_once()
+            controller_kwargs = mock_train_controller.TrainController.call_args.kwargs
+            self.assertFalse(controller_kwargs["data_optimized"])
+            factory = controller_kwargs["initialize_rollout_dataloader"]
+            self.assertIs(factory.func, mock_parquet_dataloader.build_rollout_dataloaders)
+            self.assertIs(factory.keywords["data_config"], self.mock_config.data)
+            self.assertIs(factory.keywords["tokenizer"], self.mock_tokenizer)
+            self.assertIs(factory.keywords["processor"], self.mock_processor)
 
             # Verify creation and initialization of DataManager
             mock_data_manager.DataManager.assert_called_once_with(train_backend="verl", service_mode="train")
@@ -293,6 +341,7 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
             'aura.trainer.train_adapter.verl.full_async.param_sync': mock_param_sync,
             'aura.controllers.train_controller.train_controller': mock_train_controller,
             'aura.data_manager.data_manager': mock_data_manager,
+            'aura.trainer.train_adapter.verl.data.parquet_dataloader': mock_parquet_dataloader,
             'aura.trainer.train_adapter.mindspeed_rl.utils.default_train_dataloader': mock_default_train_dataloader
         }):
             # Call _initialize_components method

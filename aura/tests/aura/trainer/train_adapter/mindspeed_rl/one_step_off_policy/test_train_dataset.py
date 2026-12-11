@@ -23,11 +23,10 @@ import os
 import json
 import pytest
 import numpy as np
+import torch  # Load extension modules before patch.dict snapshots sys.modules.
+from types import ModuleType
 from unittest.mock import patch, mock_open
 
-
-if 'mindspeed_rl.datasets.base_dataset' not in sys.modules:
-    sys.modules['mindspeed_rl.datasets.base_dataset'] = type(sys)('mindspeed_rl.datasets.base_dataset')
 
 class MockBaseDataset:
     def __init__(self, dataset, dataset_type):
@@ -50,9 +49,6 @@ class MockPackedDataset:
     def datasets(self):
         return {}
 
-sys.modules['mindspeed_rl.datasets.base_dataset.BaseDataset'] = MockBaseDataset
-
-
 class MockIndexedDatasetModule:
     _current_dataset = MockPackedDataset(100)
 
@@ -64,7 +60,26 @@ class MockIndexedDatasetModule:
     def get_packed_indexed_dataset(cls, data_prefix, filter_length=None):
         return cls._current_dataset
 
-sys.modules['mindspeed_rl.datasets.indexed_dataset'] = MockIndexedDatasetModule
+# Import before any test patches global file I/O. This unit test substitutes
+# only the vendor dataset boundary; actual bin/idx I/O is tested separately.
+_vendor = ModuleType('mindspeed_rl')
+_vendor.__path__ = []
+_datasets = ModuleType('mindspeed_rl.datasets')
+_datasets.__path__ = []
+_base = ModuleType('mindspeed_rl.datasets.base_dataset')
+_base.BaseDataset = MockBaseDataset
+_indexed = ModuleType('mindspeed_rl.datasets.indexed_dataset')
+_indexed.get_packed_indexed_dataset = MockIndexedDatasetModule.get_packed_indexed_dataset
+with patch.dict(sys.modules, {
+    # Package initialization registers training-worker patches unrelated to data.
+    'aura.trainer.train_adapter.mindspeed_rl.patch': ModuleType(
+        'aura.trainer.train_adapter.mindspeed_rl.patch'),
+    'mindspeed_rl': _vendor,
+    'mindspeed_rl.datasets': _datasets,
+    'mindspeed_rl.datasets.base_dataset': _base,
+    'mindspeed_rl.datasets.indexed_dataset': _indexed,
+}):
+    from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
 
 class TestTrainDataset:
@@ -78,7 +93,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = type('obj', (object,), {'max_prompt_length': 512})
@@ -106,7 +120,6 @@ class TestTrainDataset:
                 assert dataset.args == mock_extra_param
 
     def test_init_without_packed_data(self):
-        from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
         mock_tokenizer = lambda x: x
 
@@ -129,7 +142,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = None
@@ -156,7 +168,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = None
@@ -191,7 +202,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = type('obj', (object,), {'dataset_additional_keys': []})
@@ -220,7 +230,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = None
@@ -259,7 +268,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = None
@@ -283,7 +291,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = None
@@ -310,7 +317,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = None
@@ -336,7 +342,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = type('obj', (object,), {'dataset_additional_keys': []})
@@ -367,7 +372,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = type('obj', (object,), {'dataset_additional_keys': []})
@@ -396,7 +400,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = type('obj', (object,), {'dataset_additional_keys': ['response_mask']})
@@ -425,7 +428,6 @@ class TestTrainDataset:
 
         with patch('builtins.open', mock_open(read_data=json.dumps(mock_meta))):
             with patch('os.path.exists', return_value=True):
-                from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 
                 mock_tokenizer = lambda x: x
                 mock_extra_param = type('obj', (object,), {'dataset_additional_keys': []})

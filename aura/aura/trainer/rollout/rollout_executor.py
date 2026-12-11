@@ -51,7 +51,9 @@ class OneStepOffRolloutExecutor:
 
             mini_batches, prompt_ids = optimized_preprocess_input(batch)
             batch_dict, indexes = optimized_put_prompt_experience(
-                mini_batches, prompt_ids, self.padding_dict_to_tensor_dict
+                mini_batches, prompt_ids, self.padding_dict_to_tensor_dict,
+                n_samples_per_prompt=self.n_samples_per_prompt,
+                dataset_additional_keys=self.dataset_additional_keys,
             )
         else:
             batch_dict, indexes = self.put_prompts_experience(
@@ -61,16 +63,8 @@ class OneStepOffRolloutExecutor:
 
     @staticmethod
     def merge_batch_list(batches):
-        merged_batch = {}
-        if not batches:
-            return merged_batch
-        keys = batches[0].keys()
-        # For each key, merge lists from all batches
-        for key in keys:
-            merged_batch[key] = []
-            for batch in batches:
-                merged_batch[key].extend(batch[key])
-        return merged_batch
+        from aura.trainer.rollout.rollout_dataset import merge_rollout_batches
+        return merge_rollout_batches(batches)
 
     def fit(self):
         iteration = 0
@@ -95,7 +89,7 @@ class OneStepOffRolloutExecutor:
             actual_batch_num = min(self.hybrid_batch_num, queue_size)
             # Total number of hybrid batches cannot exceed the number of iterations
             if iteration + actual_batch_num > self.train_iters:
-                actual_batch_num = (iteration + actual_batch_num) - self.train_iters
+                actual_batch_num = self.train_iters - iteration
 
             logger.info(
                 f"available rollout queue size: {queue_size}, "

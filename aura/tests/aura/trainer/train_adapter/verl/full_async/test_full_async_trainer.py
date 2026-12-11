@@ -1369,9 +1369,6 @@ class TestFullyAsyncTrainerRefactoredHelpers(unittest.TestCase):
         self.trainer.local_trigger_step = 1
         self.trainer.controller = MagicMock()
         self.trainer.timing_raw = {'timing_s/param_sync': 0.0}
-        self.trainer.timing_s = {'param_sync': 0.0}
-
-        import asyncio
         asyncio.run(self.trainer._maybe_sync_final_weights())
 
         self.trainer.controller.update_rollout_weights.assert_called_once_with(25)
@@ -1391,8 +1388,9 @@ class TestFullyAsyncTrainerRefactoredHelpers(unittest.TestCase):
 
         import asyncio
         asyncio.run(self.trainer._maybe_sync_final_weights())
-
-        self.trainer.controller.update_rollout_weights.assert_not_called()
+        self.trainer.controller.update_rollout_weights.assert_called_once_with(21)
+        self.assertEqual(self.trainer.current_param_version, 21)
+        self.assertEqual(self.trainer.local_trigger_step, 1)
 
     # ---------------- _log_sample_batch ----------------
 

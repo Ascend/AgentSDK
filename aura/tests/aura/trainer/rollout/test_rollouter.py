@@ -179,22 +179,25 @@ class TestOneStepOffRolloutExecutor(unittest.TestCase):
                 self.assertEqual(indexes, expected_indexes)
                 mock_optimized_preprocess_input.assert_called_once_with(batch)
                 mock_optimized_put_prompt_experience.assert_called_once_with(
-                    expected_mini_batches, expected_prompt_ids, self.mock_padding_dict_to_tensor_dict
+                    expected_mini_batches, expected_prompt_ids, self.mock_padding_dict_to_tensor_dict,
+                    n_samples_per_prompt=self.rollouter.n_samples_per_prompt,
+                    dataset_additional_keys=self.rollouter.dataset_additional_keys,
                 )
 
     def test_merge_batch_list(self):
         """Test merge_batch_list method"""
         # Prepare test data
         batches = [
-            {"key1": [1, 2], "key2": [3, 4]},
-            {"key1": [5, 6], "key2": [7, 8]}
+            {"prompts": [1, 2], "key2": [3, 4]},
+            {"prompts": [5, 6], "key2": [7, 8]}
         ]
 
         # Call method
         merged_batch = self.OneStepOffRolloutExecutor.merge_batch_list(batches)
 
         # Verify results
-        self.assertEqual(merged_batch, {"key1": [1, 2, 5, 6], "key2": [3, 4, 7, 8]})
+        self.assertEqual(merged_batch, {"prompts": [1, 2, 5, 6], "key2": [3, 4, 7, 8],
+                                        "batch_group": [(0, 0), (0, 0), (1, 0), (1, 0)]})
 
     def test_merge_batch_list_empty(self):
         """Test merge_batch_list method with empty list"""
@@ -211,7 +214,7 @@ class TestOneStepOffRolloutExecutor(unittest.TestCase):
         self.mock_queue_actor.queue_size.remote.side_effect = lambda: 3
         self.mock_queue_actor.is_running.remote.side_effect = lambda: True
         self.mock_queue_actor.pop_queue.remote.side_effect = [
-            {"batch": [1]}, {"batch": [2]}  # Return two batches of data, batch value is a list
+            {"prompts": [torch.tensor([1])]}, {"prompts": [torch.tensor([2])]}
         ]
 
         # Configure rollouter properties
@@ -243,7 +246,7 @@ class TestOneStepOffRolloutExecutor(unittest.TestCase):
         self.mock_queue_actor.queue_size.remote.side_effect = lambda: 1
         self.mock_queue_actor.is_running.remote.side_effect = lambda: True
         self.mock_queue_actor.pop_queue.remote.side_effect = [
-            {"batch": [1]}, {"batch": [1]}  # Return two batches of data, batch value is a list
+            {"prompts": [torch.tensor([1])]}, {"prompts": [torch.tensor([1])]}
         ]
 
         # Configure rollouter properties
@@ -273,7 +276,7 @@ class TestOneStepOffRolloutExecutor(unittest.TestCase):
         self.mock_queue_actor.queue_size.remote.side_effect = lambda: 3
         self.mock_queue_actor.is_running.remote.side_effect = lambda: True
         self.mock_queue_actor.pop_queue.remote.side_effect = [
-            {"batch": [1]}  # Return one batch of data, batch value is a list
+            {"prompts": [torch.tensor([1])]}
         ]
 
         # Configure rollouter properties

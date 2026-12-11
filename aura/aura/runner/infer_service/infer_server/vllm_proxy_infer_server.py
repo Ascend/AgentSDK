@@ -180,25 +180,14 @@ class VLLMProxyInferServer(BaseInferServer):
                 task = client.post(infer_url, json=payload)
                 tasks.append(task)
             responses = await asyncio.gather(*tasks, return_exceptions=True)
-
-        cache_cleared = True
-        for i, response in enumerate(responses):
-            if isinstance(response, Exception):
-                logger.error(f"Server {server_list[i]} reset_prefix_cache request failed: {response}")
-                cache_cleared = False
-                continue
-            if response.status_code != 200:
-                logger.error(
-                    f"Server {server_list[i]} reset_prefix_cache returned "
-                    f"{response.status_code}: {response.text}"
-                )
-                cache_cleared = False
-                continue
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
-            if isinstance(body, dict) and body.get("success") is False:
-                logger.error(f"Server {server_list[i]} did not clear the prefix cache: {body}")
-                cache_cleared = False
-        return cache_cleared
+            for server, response in zip(server_list, responses):
+                if isinstance(response, Exception):
+                    raise response
+                if response.status_code != 200:
+                    raise RuntimeError(f"Server {server} failed to reset prefix cache: {response.status_code}")
+                # Some vLLM versions return an empty HTTP 200 response. Check
+                # an explicit negative acknowledgement when one is available.
+                if response.content:
+                    result = response.json()
+                    if result is False or (isinstance(result, dict) and result.get("success") is False):
+                        raise RuntimeError(f"Server {server} failed to reset prefix cache")

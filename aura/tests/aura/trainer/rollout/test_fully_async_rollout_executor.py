@@ -250,7 +250,9 @@ class TestFullyAsyncRolloutExecutor(unittest.TestCase):
 
         self.assertEqual(result, expected_result)
         mock_preprocess.assert_called_once_with(mock_batch)
-        mock_put.assert_called_once_with(["mb1"], ["pid1"], executor.padding_dict_to_tensor_dict)
+        mock_put.assert_called_once_with(["mb1"], ["pid1"], executor.padding_dict_to_tensor_dict,
+                                         n_samples_per_prompt=executor.n_samples_per_prompt,
+                                         dataset_additional_keys=executor.dataset_additional_keys)
 
     def test_merge_batch_list_empty(self):
         """Test merge_batch_list with empty list returns empty dict."""
@@ -264,18 +266,23 @@ class TestFullyAsyncRolloutExecutor(unittest.TestCase):
 
         result = self.FullyAsyncRolloutExecutor.merge_batch_list(batches)
 
-        self.assertEqual(result, {"prompts": ["p1"], "responses": ["r1"]})
+        self.assertEqual(result, {"prompts": ["p1"], "responses": ["r1"], "batch_group": [(0, 0)]})
 
     def test_merge_batch_list_multiple_batches(self):
         """Test merge_batch_list with multiple batches extends values."""
         batches = [
             {"prompts": ["p1"], "responses": ["r1"]},
-            {"prompts": ["p2", "p3"], "responses": ["r2"]},
+            {"prompts": ["p2", "p3"], "responses": ["r2", "r3"]},
         ]
 
         result = self.FullyAsyncRolloutExecutor.merge_batch_list(batches)
 
-        self.assertEqual(result, {"prompts": ["p1", "p2", "p3"], "responses": ["r1", "r2"]})
+        self.assertEqual(result, {"prompts": ["p1", "p2", "p3"], "responses": ["r1", "r2", "r3"],
+                                  "batch_group": [(0, 0), (1, 0), (1, 0)]})
+
+    def test_merge_rejects_misaligned_metadata(self):
+        with self.assertRaises(ValueError):
+            self.FullyAsyncRolloutExecutor.merge_batch_list([{"prompts": ["p1", "p2"], "labels": ["a1"]}])
 
     def test_fit_shutdown_immediately(self):
         """Test fit() exits immediately when queue is already shut down."""
