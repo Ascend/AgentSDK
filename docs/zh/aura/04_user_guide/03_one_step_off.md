@@ -103,11 +103,19 @@ infer_config_name=vllm_infer_i16_qwen3_8b
 | 参数                                                  | 说明                                                           | 示例                                               |
 |-----------------------------------------------------|--------------------------------------------------------------|--------------------------------------------------|
 | `hydra.searchpath`                                  | verl 配置模板路径，改为本机 aura 代码仓中 `configs/train/verl_conf` 目录的绝对路径 | `file:///home/work/aura/configs/train/verl_conf` |
-| `verl_conf.extras.data_loader.train_data_path`      | 训练数据集路径（bin/idx 格式，不含文件后缀）                                   | `/data/train/rl`                                 |
+| `verl_conf.data.train_files` | Parquet 训练文件；使用 Parquet 时配置 | `/data/MATH/train.parquet` |
+| `verl_conf.data.val_files` | Parquet 验证文件；可省略，配置后必须有效 | `/data/MATH/test.parquet` |
+| `verl_conf.extras.data_loader.train_data_path` | bin/idx 前缀；显式使用旧格式或需要 auto 回退时配置，不含后缀 | `/data/train/rl` |
 | `verl_conf.actor_rollout_ref.model.path`            | 模型权重路径                                                       | `/data/weights/qwen3-8b`                         |
 | `train_instances.rollout_config.llm_tokenizer_path` | 分词器路径（与模型路径一致）                                               | `/data/weights/qwen3-8b`                         |
 
-#### 3.2 单步异步分离模式（One Step Off策略）关键配置项
+#### 3.2 数据集配置
+
+one_step_off 支持 veRL 原生 Parquet 和已有 bin/idx 数据集，通过 `data_loader.format: auto | parquet | bin_idx` 选择。`auto` 优先读取有效的 Parquet 配置，输入非法时尝试 bin/idx。
+
+详细配置、字段约定、预处理命令和验证方法见 [one_step_off 支持 Parquet 数据集](../../../rfc/26.2.0/aura/one_step_off支持Parquet数据集.md)。可从 [Parquet 示例 YAML](../../../../aura/configs/train/verl_train_async_A3_t16_qwen3_8b_math_fsdp_parquet.yaml) 开始配置。
+
+#### 3.3 单步异步分离模式（One Step Off策略）关键配置项
 
 以下配置项是保证分离部署与 One Step Off 策略正确运行的核心参数（以 Qwen3-8B 模型为例，实际请根据模型规格调整）。
 

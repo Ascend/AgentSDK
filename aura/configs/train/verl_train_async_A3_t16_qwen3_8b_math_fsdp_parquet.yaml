@@ -1,0 +1,251 @@
+# 原生 Parquet 训练配置，数据集由用户自行准备。
+# 沿用训练 16 卡、推理 16 卡部署参数，请按实际资源调整。
+# =============================================================
+# 启动前请修改以下路径：
+# 1. hydra.searchpath：当前仓库 aura/configs/train/verl_conf 的绝对路径。
+# 2. verl_conf.data.train_files / val_files：实际 Parquet 数据集的绝对路径。
+# 3. verl_conf.actor_rollout_ref.model.path：模型权重目录。
+#
+# 卡数不是 16 时，请调整以下参数：
+# 4. n_gpus_per_node：申请的卡数。
+# 5. verl_conf.actor_rollout_ref.rollout：训练侧张量并行度和数据并行度。
+# 并行度取 1、2、4、8、16 等 2 的幂，乘积等于卡数。
+# 6. infer_instances：推理侧张量并行度和数据并行度。
+# 并行度取 1、2、4、8、16 等 2 的幂，乘积等于卡数。
+# =============================================================
+agentic_ai:
+  mode: direct # 运行模式：serve | direct
+  log_level: DEBUG
+  log_dir: /var/log/
+
+serve_conf:
+  host: 0.0.0.0
+  port: 8030
+
+direct_conf:
+  entrypoints:
+    - job_type: verl_train # 训练后端：msrl_train | verl_train
+      job_name: ${train_instances.0.name} # 训练任务名，默认使用第一个 train_instances 实例。
+      job_kwargs: { }
+
+# =============================================================
+# 预定义训练任务：
+# 1. 定义强化学习框架及参数，初始化时分配资源，支持启动、暂停和取消。
+# 2. SERVE 默认无预定义任务；DIRECT 初始化任务并通过 direct_conf.entrypoints 触发。
+# =============================================================
+
+# 从 msrl_conf 或 verl_conf 中选择框架及模型模板。
+hydra:
+  searchpath:
+    - file:///verl/verl/trainer/config
+    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # 替换为当前仓库 aura/configs/train/verl_conf 的绝对路径。
+
+defaults:
+  - fully_async_ppo_trainer
+  - fully_async_ppo_trainer@verl_conf
+  - _self_
+
+# 覆盖 veRL 模板参数。
+verl_conf:
+  extras:
+    delta: 2  # 删除早于此版本差的权重。
+    update_weights_interval: 1  # 权重更新间隔。
+    validate_num_samples: 5 # 验证样本数。
+    init_num_group_batches: 1 # DataLoader 初始加载批数。
+    max_queue_size: 256
+    weight_save_dir: ${hydra:runtime.cwd}/weights
+    consumed_train_samples: 0 # 已消费的样本数。
+    data_loader:
+      format: parquet # 显式选择 Parquet；auto 允许非法输入回退至 bin/idx。
+      train_data_path: null # 此配置不使用 bin/idx 回退。
+      data_optimized: false # 设为 true 使用已有优化数据路径。
+      drop_last: true
+      split: 100,0,0
+      seq_length: 8192
+      train_iters: ${verl_conf.total_train_steps}
+      global_batch_size: ${verl_conf.data.train_batch_size}
+      num_workers: 1
+      seed: 0
+      dataset_additional_keys: ['labels']
+      no_shuffle: False
+      test_data_path:
+      is_pairwise_dataset: false
+  total_train_steps: 10
+  data:
+    train_files: /path/to/MATH/train.parquet
+    val_files: /path/to/MATH/test.parquet
+    gen_batch_size: 1  # 生成批量，当前仅支持 1，此参数暂不生效。
+    return_raw_chat: True
+    train_batch_size: 16
+    max_prompt_length: 4096
+    max_response_length: 32768
+    filter_overlong_prompts: True
+  actor_rollout_ref:
+    model:
+      path: /path/to/models/Qwen3-8B # 替换为模型权重目录。
+      use_remove_padding: True
+      enable_gradient_checkpointing: True
+      enable_activation_offload: False
+    hybrid_engine: False
+    rollout:
+      n: 8
+      name: vllm
+      mode: async
+      calculate_log_probs: True
+      log_prob_use_dynamic_bsz: False
+      log_prob_micro_batch_size_per_gpu: 1
+      tensor_model_parallel_size: 8
+      data_parallel_size: 2
+      gpu_memory_utilization: 0.6
+      free_cache_engine: true
+    actor:
+      ppo_micro_batch_size_per_gpu: 1
+      ppo_mini_batch_size: 4
+      strategy: fsdp2
+      use_dynamic_bsz: False
+      optim:
+        lr: 1e-6
+      entropy_coeff: 0.0
+      use_kl_loss: False
+      calculate_entropy: False
+      kl_loss_coef: 0.001
+      kl_loss_type: low_var_kl
+      ulysses_sequence_parallel_size: 4
+      use_rollout_log_probs: False
+      fsdp_config:
+        strategy: fsdp2
+        param_offload: true
+        optimizer_offload: true
+      checkpoint:
+        # 检查点保存的组件。
+        # hf_model 表示以 Hugging Face 格式保存完整模型。
+        save_contents: ['model', 'optimizer', 'extra', 'hf_model']
+    ref:
+      strategy: fsdp2
+      log_prob_micro_batch_size_per_gpu: 1
+      log_prob_max_token_len_per_gpu: 16384
+      ulysses_sequence_parallel_size: ${verl_conf.actor_rollout_ref.actor.ulysses_sequence_parallel_size}
+      fsdp_config:
+        param_offload: true
+        optimizer_offload: true
+  trainer:
+    val_before_train: False
+    device: npu
+    critic_warmup: 0
+    project_name: 'qwen3_8b_math_code_one_step'
+    experiment_name: 'qwen3_8b_math_code_one_step'
+    n_gpus_per_node: 16
+    nnodes: 1
+    save_freq: 10 # 保存本配置的最终检查点。
+    default_local_dir: ${hydra:runtime.cwd}/weights/rollout_data_dir/ # 检查点目录。
+    resume_mode: disable # disable 关闭恢复；auto 从 default_local_dir 恢复；resume_path 从指定路径恢复。
+    resume_from_path: ./ckpt
+    test_freq: 1000
+    total_epochs: 1000 # 强化学习训练轮数。
+    logger: [ 'console','tensorboard' ]
+    rollout_data_dir: ${hydra:runtime.cwd}/weights/rollout_data_dir/
+  rollout:
+    nnodes: ${verl_conf.trainer.nnodes}
+    n_gpus_per_node: ${verl_conf.trainer.n_gpus_per_node}
+    n: 8
+    total_rollout_steps: 100
+    test_freq: 100
+  async_training:
+    use_rollout_log_probs: False
+    staleness_threshold: 0.5
+    trigger_parameter_sync_step: 1 # 每隔指定迭代次数同步权重。
+    partial_rollout: False
+  algorithm:
+    adv_estimator: grpo
+
+train_instances:
+  - name: RL-QWEN3-8B-WITH-MATH
+    executor_num: 1
+    executor_kwargs:
+      # TrainExecutor 初始化参数。
+      # hybrid 共卡模式；one_step_off / fully_async 训推分离模式。
+      work_mode: one_step_off
+      train_engine: verl
+      train_config: ${verl_conf}
+      rollout_config:
+        train_backend: ${train_instances.0.executor_kwargs.train_engine}
+        trajectory_timeout: 7200
+        n_samples_per_prompt: ${verl_conf.rollout.n}
+        actor_rollout_dispatch_size: 256  # 每次 rollout 调度从数据管理器取出的样本数。
+        validate_n_samples: ${verl_conf.extras.validate_num_samples}
+        traj_output_path: ${hydra:runtime.cwd}/outputs/
+        tokenizer_name_or_path: ${verl_conf.actor_rollout_ref.model.path}
+        dataset_additional_keys: ${verl_conf.extras.data_loader.dataset_additional_keys}
+        global_batch_size: ${verl_conf.extras.data_loader.global_batch_size}
+        weight_save_dir: ${verl_conf.extras.weight_save_dir}
+        trust_remote_code: true
+        infer_tensor_parallel_size: ${infer_instances.0.executor_kwargs.engine_kwargs.tensor_parallel_size}
+        train_tensor_parallel_size: ${verl_conf.actor_rollout_ref.rollout.tensor_model_parallel_size}
+        infer_expert_parallel_size: ${infer_instances.0.executor_kwargs.engine_kwargs.data_parallel_size}
+        enable_version_control: false
+        use_on_policy: false
+        train_iters: ${verl_conf.extras.data_loader.train_iters}
+        data_optimized: ${verl_conf.extras.data_loader.data_optimized}
+        hybrid_batch_num: 1
+        wait_available_weight_timeout: -1
+        llm_tokenizer_path: ${verl_conf.actor_rollout_ref.model.path} # 使用上方配置的模型权重路径。
+      agent_service: ${agent_instances.0.name}  # Agent 服务名，默认使用第一个 agent_instances 实例。
+      infer_service: ${infer_instances.0.name}  # 推理服务名，默认使用第一个 infer_instances 实例。
+    resource_info: [ ]  # MSRL 通过 Ray 分配资源，不设置 Executor 级资源限制。
+
+
+# =============================================================
+# 预定义 Agent 服务：
+# 1. 提供 Math、WebSearch 等 Agent 对话服务。
+# =============================================================
+agent_instances:
+  - name: MATH
+    executor_num: 1
+    executor_kwargs:
+      # AgentExecutor 初始化参数。
+      agent_engine: rllm
+      agent_engine_kwargs:
+        # RLLMEngineWrapper 初始化参数。
+        agent_name: math # 内置 Agent，映射见 agents/agents_mapping.py。
+        simplify_think_content: false
+        max_prompt_length: 4096
+        max_model_len: 32768
+        n_parallel_agents: 512
+        token_in_token_out: true
+        env_args:
+          max_steps: 5
+          tool_timeout: 200  # 工具调用超时，默认 200 秒。
+          trajectory_timeout: 7200  # 轨迹请求超时，默认 7200 秒。
+          tool_url: /home/inputs/tool_url_2 # 行业算子代码生成流程不使用此参数。
+        tokenizer: ${verl_conf.actor_rollout_ref.model.path}
+      infer_service_params: # 每轮对话的采样参数。
+        temperature: 1.0
+        top_p: 1.0
+        max_tokens: 8192
+        model: ${infer_instances.0.name} # 推理服务名，默认使用第一个 infer_instances 实例。
+      trajectory_save_dir: ${hydra:runtime.cwd}/outputs
+    resource_info: [ ]
+
+
+# =============================================================
+# 预定义推理服务：
+# 1. 提供 Qwen、DeepSeek 等模型推理服务。
+# 2. 提供 OpenAI Chat 推理接口。
+# =============================================================
+infer_instances:
+  - name: Qwen3-8B
+    executor_num: 1
+    executor_kwargs:
+      # InferExecutor 初始化参数。
+      engine: vllm_proxy
+      engine_kwargs:
+        # vLLMInferServer 初始化参数。
+        # vllm_proxy 的默认地址由启动脚本更新。
+        chat_server: "http://0.0.0.0:8080"
+        prefill_server_list: ["http://0.0.0.0:20012"]
+        decode_server_list: []
+        model_name: Qwen3-8B
+        tensor_parallel_size: 8
+        data_parallel_size: 2
+        enable_expert_parallel: false
+    resource_info: []
