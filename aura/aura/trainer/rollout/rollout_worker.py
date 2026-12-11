@@ -197,7 +197,7 @@ class RolloutWorker:
         signal.signal = _noop_signal
         # ------------------------------------------------
 
-        # verl这个默认为None，msrl有具体配置
+        # veRL defaults to None; MindSpeed-RL provides an explicit configuration.
         self.generate_config = generate_config
         self._replay_config = None
         self._replay_actor = None
@@ -232,6 +232,7 @@ class RolloutWorker:
             self.llm_tokenizer = AutoTokenizer.from_pretrained(llm_tokenizer_path)
         self.iteration = 0
         self.group_count = 0
+        self._trajectory_tasks = set()
         self.dataset_additional_keys = dataset_additional_keys
         self.global_batch_size = global_batch_size
 
@@ -240,7 +241,7 @@ class RolloutWorker:
         self.data_manager = DataManager(train_backend, service_mode)
 
         self.remove_padding_tensor_dict_to_dict = remove_padding_tensor_dict_to_dict
-        self.remove_padding_and_split_to_list = remove_padding_and_split_to_list  # msrl会传入该函数，verl不会
+        self.remove_padding_and_split_to_list = remove_padding_and_split_to_list  # Provided by MindSpeed-RL, but not by veRL.
         self.n_samples_per_prompt = n_parallel_agents
 
         logger.info(f"in rollout worker, n_samples_per_prompt={self.n_samples_per_prompt}")
@@ -314,10 +315,10 @@ class RolloutWorker:
         return True
 
     async def first_gen_update_model_weights(self, actual_batch_num=1):
-        resume_iteration = int(os.getenv("RESUME_ITERATION", '-1'))  # 断点续训的iteration_id
+        resume_iteration = int(os.getenv("RESUME_ITERATION", '-1'))  # Iteration ID restored from the checkpoint.
         if resume_iteration > 0:
             if self.train_backend == "verl":
-                # verl非0断点续训时，rollout直接更新续训权重版本，不再更新权重
+                # For a nonzero veRL resume iteration, update only the restored weight version.
                 logger.info(f"=== update model weights version from verl resume iteration {resume_iteration} ===")
                 self.current_weights_version = resume_iteration
                 ray.get(
@@ -326,11 +327,11 @@ class RolloutWorker:
                     )
                 )
             else:
-                # mindspeed_rl非0断点续训时，rollout需要更新续训权重和续训版本
+                # For a nonzero MindSpeed-RL resume iteration, update both weights and version.
                 logger.info(f"=== update model weights from msrl resume iteration {resume_iteration} ===")
                 await self.update_model_weights()
         else:
-            # 正常启动时，无需更新权重，仅更新max version
+            # On a fresh start, update only the maximum version, not the weights.
             ray.get(self.rollout_weight_manager.update_max_version.remote(add_version_num=actual_batch_num))
 
     async def _do_update_model_weights(self, actual_batch_num=1):
@@ -374,6 +375,9 @@ class RolloutWorker:
 
     def get_data_for_generation(self):
         experience_consumer_stage = 'actor_rollout'
+        # These columns filter MindSpeed's training TransferDock only. In
+        # separated training, InferDataManager returns the complete queued batch,
+        # including Parquet metadata, sample_uid and tensor-column bookkeeping.
         experience_columns = ['prompts', 'prompt_length']
         if self.dataset_additional_keys is not None:
             experience_columns.extend(self.dataset_additional_keys)
@@ -396,25 +400,14 @@ class RolloutWorker:
                 start_time = time.time()
                 start_time_defined = True
             model_name = self.tokenizer.name_or_path.lower()
-            # TODO: 使用llm语言模型解析数据
+            # TODO: Parse the data with an LLM.
             tokenizer_handle = self.tokenizer
             if self.llm_tokenizer is not None:
                 tokenizer_handle = self.llm_tokenizer
-            prompts = [parse_messages(tokenizer_handle.decode(s), model_name=model_name) for s in batch_data['prompts']]
-            problems = []
-            for messages in prompts:
-                for content in messages:
-                    if content['role'] == 'user':
-                        problems.append(content['content'])
-
-            additional_keys_dict = {"question": problems}
-            if self.dataset_additional_keys is not None:
-                for key in self.dataset_additional_keys:
-                    decode_list = [tokenizer_handle.decode(s) for s in batch_data[key]]
-                    if "labels" == key:
-                        additional_keys_dict["ground_truth"] = decode_list
-                    else:
-                        additional_keys_dict[key] = decode_list
+            from aura.trainer.train_adapter.verl.data.batch_adapter import generation_fields
+            additional_keys_dict = generation_fields(
+                batch_data, self.dataset_additional_keys, tokenizer_handle, parse_messages
+            )
 
             for i in range(len(index)):
                 task = {"id": index[i]}
@@ -424,6 +417,13 @@ class RolloutWorker:
             indexes.extend(index)
 
         for task in tasks:
+            if "sample_uid" in task:
+                # Identical source rows remain distinct prompts; N trajectories share the source-row identity.
+                identity = task["sample_uid"]
+                if identity not in self.prompt_ids:
+                    self.prompt_ids[identity] = len(self.prompt_ids)
+                task["prompt_id"] = self.prompt_ids[identity]
+                continue
             question = task["question"]
             self.prompt_count[question] = self.prompt_count.get(question, 0) + 1
             if question not in self.prompt_ids.keys():
@@ -569,8 +569,8 @@ class RolloutWorker:
     def add_output_for_verl(self, final_gen_batch_output, responses, outputs):
         if self.remove_padding_and_split_to_list is not None:
             return
-        outputs["responses"] = responses  # verl: tensor, 长短一样
-        outputs["input_ids"] = final_gen_batch_output['input_ids']  # verl: pad, 长短一样
+        outputs["responses"] = responses  # veRL: equal-length tensors.
+        outputs["input_ids"] = final_gen_batch_output['input_ids']  # veRL: padded to equal lengths.
         outputs["prompt_ids"] = final_gen_batch_output['prompt_ids']
         outputs["position_ids"] = final_gen_batch_output["position_ids"]
         outputs["attention_mask"] = final_gen_batch_output["attention_mask"]
@@ -587,8 +587,8 @@ class RolloutWorker:
         if self.remove_padding_and_split_to_list is None:
             return
         responses_length = [torch.tensor([len(response)]) for response in responses]
-        outputs["responses"] = responses  # msrl: list，长短不一，为真实长度(后续所有轮的)
-        outputs["input_ids"] = input_ids  # msrl: 无pad，长短不一，含prompt(最初)和response(后续所有轮的)
+        outputs["responses"] = responses  # MindSpeed-RL: variable-length lists for all subsequent response turns.
+        outputs["input_ids"] = input_ids  # MindSpeed-RL: unpadded initial prompt and all subsequent responses.
         outputs["response_length"] = responses_length
 
     def handle_full_batch_trajectories(self, indexes, start_time, resharding_to_infer, trajectories):
@@ -617,7 +617,7 @@ class RolloutWorker:
             "prompt_length": final_gen_batch_output['prompt_length'],
             "rm_scores": final_gen_batch_output["token_level_scores"],
             "token_level_rewards": final_gen_batch_output["token_level_scores"],
-            "response_mask": final_gen_batch_output['traj_mask'],  # 工具输出mask掉了
+            "response_mask": final_gen_batch_output['traj_mask'],  # Tool outputs are masked out.
         }
         self.add_output_for_verl(final_gen_batch_output, responses, outputs)
         self.add_output_for_msrl(responses, input_ids, outputs)
@@ -642,9 +642,9 @@ class RolloutWorker:
 
         rollout_cost = end_time - start_time
         rollout_metrics = _stat_rollout_metrics(rollout_cost, resharding_to_infer, metrics)
-        # 异步分离模式, 通过put_data将outputs和rollout metrics传递到训练端
+        # In asynchronous separation mode, send outputs and rollout metrics through put_data.
         self.data_manager.put_data(outputs, indexes, rollout_metrics)
-        # 共卡模式, 需要将rollout metrics直接写回到td中
+        # In shared-device mode, write rollout metrics directly back to td.
         self.hybrid_mode_metrics_handle(metrics, start_time, end_time)
 
         logger.info(f'|perf-stat|rollout| rollout worker put_data iteration-{self.iteration} to train')
@@ -760,7 +760,7 @@ class RolloutWorker:
         )
         await agent_router.clear_cache(self.agent_service)
         await self._do_offload_model_weights()
-        return len(indexes) // self.global_batch_size
+        return actual_batch_num
 
     def write_file(self, data_dict, prefix):
         # Convert tensor to string
@@ -786,21 +786,8 @@ class RolloutWorker:
             logger.info(f'write_file rollout_{prefix}_{self.perf_timestamp}.json in iteration {self.iteration} done')
 
     async def generate_validation(self, batch, index):
-        model_name = self.tokenizer.name_or_path.lower()
-        prompts = [parse_messages(self.tokenizer.decode(s), model_name=model_name) for s in batch['prompts']]
-        problems = []
-        for messages in prompts:
-            for content in messages:
-                if content['role'] == 'user':
-                    problems.append(content['content'])
-
-        additional_keys_dict = {"question": problems}
-        for key in self.dataset_additional_keys:
-            decode_list = [self.tokenizer.decode(s) for s in batch[key]]
-            if "labels" == key:
-                additional_keys_dict["ground_truth"] = decode_list
-            else:
-                additional_keys_dict[key] = decode_list
+        from aura.trainer.train_adapter.verl.data.batch_adapter import generation_fields
+        additional_keys_dict = generation_fields(batch, self.dataset_additional_keys, self.tokenizer, parse_messages)
 
         tasks = []
         for i in range(len(index)):
@@ -1243,6 +1230,12 @@ class RolloutWorker:
         logger.info(f"fully_async config set, max_required_samples={self.max_required_samples}")
 
     async def _load_weights_fully_async(self, weights_version):
+        # Backpressure can request a reload while the result stream is suspended
+        # at a yield. Finish all submitted trajectories (including queued ones)
+        # before mutating their dedicated inference service's weights/cache.
+        pending = tuple(self._trajectory_tasks)
+        if pending:
+            await asyncio.gather(*pending)
         start_time = time.time()
         weights_path = self._weights_path_for_version(weights_version)
         logger.info(f"[async-rollout] start update_weights from {weights_path}")
@@ -1299,6 +1292,7 @@ class RolloutWorker:
             f"to pack per-prompt samples aligned with verl"
         )
         num_prompts = batch_size // n
+        sample_weight_version = self._generation_weight_version
         backpressure_count = 0
         weight_reload_count = 0
         for p in range(num_prompts):
@@ -1309,7 +1303,7 @@ class RolloutWorker:
             start = p * n
             end = start + n
             prompt_outputs = self._slice_outputs_for_prompt(outputs, start, end)
-            sample = (prompt_outputs, self.rollout_weight_version, rollout_metrics)
+            sample = (prompt_outputs, sample_weight_version, rollout_metrics)
             put_success = await self.sample_queue.put_sample.remote(sample)
             if not put_success:
                 logger.warning(
@@ -1407,6 +1401,7 @@ class RolloutWorker:
     async def multi_batches_generate_sequences_fully_async(
         self, agent_tasks, agent_router, indexes, start_time, resharding_to_infer, actual_batch_num
     ):
+        self._generation_weight_version = self.rollout_weight_version
         batch_start_time = time.time()
         concurrency = int(len(agent_tasks) / actual_batch_num)
         mode = "Token"
@@ -1462,4 +1457,4 @@ class RolloutWorker:
         logger.info(
             f"[async-rollout] gen_end iter={self.iteration} total_cost={time.time() - gen_start_time:.2f}s"
         )
-        return len(indexes) // self.global_batch_size
+        return actual_batch_num

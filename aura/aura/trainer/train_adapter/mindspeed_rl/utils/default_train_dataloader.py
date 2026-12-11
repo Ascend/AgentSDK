@@ -13,7 +13,7 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-# 
+#
 from typing import Any, Optional, Tuple
 
 import ray
@@ -45,6 +45,11 @@ def default_train_dataloader(
     Returns:
         A tuple of (data_iters, val_dataloader, test_dataloader).
     """
+    if not isinstance(consumed_train_samples, int) or consumed_train_samples < 0:
+        raise ValueError("consumed_train_samples must be a non-negative integer")
+    if consumed_train_samples % data_loader_config.global_batch_size:
+        logger.warning("consumed_train_samples is not divisible by global_batch_size; "
+                       "resuming with the legacy floor-division batch offset")
     train_data_path = (
         data_loader_config.train_data_path
         if data_loader_config.train_data_path

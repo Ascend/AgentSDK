@@ -87,6 +87,10 @@ class TrainDataset(BaseDataset):
             for k, v in raw_meta.items():
                 raw_arr = np.asarray(v, dtype=np.int64)
                 mask = getattr(self.res_dataset, "applied_filter", None)
+                if mask is None and getattr(extra_param, "max_prompt_length", None):
+                    input_dataset = getattr(self.res_dataset, "datasets", {}).get("input_ids")
+                    if input_dataset is not None and hasattr(input_dataset, "get_filter_mask"):
+                        mask = input_dataset.get_filter_mask()
                 if mask is not None:
                     if len(mask) != len(v):
                         raise ValueError(f"Mask len {len(mask)} != meta len {len(v)}")
@@ -102,15 +106,43 @@ class TrainDataset(BaseDataset):
             if n_meta != len(self.res_dataset):
                 raise ValueError(f"meta {n_meta} vs packed {len(self.res_dataset)}")
 
+        self.document_indices = np.arange(len(self.res_dataset)) if documents is None else np.asarray(documents)
+        for key in self.side_meta:
+            self.side_meta[key] = self.side_meta[key][self.document_indices]
+
         # ---- Build an index mapping for groups ----
         # Prefer packed field if present; otherwise use side_meta
-        batch_group_arr = self._get_field_array("batch_group")
+        self._field_cache = {}
+        batch_size = getattr(extra_param, "global_batch_size", None)
+        for key in ("batch_group", "mini_batch_id", "prompt_id"):
+            try:
+                self._field_cache[key] = self._get_field_array(key)
+            except KeyError:
+                if key == "batch_group" and (not isinstance(batch_size, int) or batch_size < 1):
+                    raise
+                indexes = np.arange(len(self.document_indices), dtype=np.int64)
+                self.side_meta[key] = indexes // batch_size if key == "batch_group" else (
+                    np.zeros_like(indexes) if key == "mini_batch_id" else indexes)
+                self._field_cache[key] = self.side_meta[key]
+        batch_group_arr = self._field_cache["batch_group"]
         prev_group = None
+        seen_groups = set()
         self.ordinal_to_index: Dict[int, int] = {}
         for idx, group in enumerate(batch_group_arr):
             if group != prev_group:
+                if group in seen_groups:
+                    raise ValueError("batch_group must be contiguous")
+                seen_groups.add(group)
                 self.ordinal_to_index[len(self.ordinal_to_index)] = idx
                 prev_group = group
+        self.group_ends = list(self.ordinal_to_index.values())[1:] + [len(batch_group_arr)]
+        if isinstance(batch_size, int) and batch_size > 0:
+            if self.ordinal_to_index:
+                last = len(self.ordinal_to_index) - 1
+                count = self.group_ends[last] - self.ordinal_to_index[last]
+                if count < batch_size and getattr(extra_param, "drop_last", True):
+                    logger.info("Dropping final incomplete logical group: prompts=%d", count)
+                    del self.ordinal_to_index[last]
 
     # ------------- Standard Dataset methods ------------------
     def __len__(self):
@@ -119,28 +151,32 @@ class TrainDataset(BaseDataset):
     def __getitem__(self, ordinal_idx: int) -> List[Dict[str, Any]]:
         # Start of the group in packed doc indices
         start_idx = self.ordinal_to_index[ordinal_idx]
-        batch_group_arr = self._get_field_array("batch_group")
-        group_id = batch_group_arr[start_idx]
-
         group_lst: List[Dict[str, Any]] = []
-        idx = start_idx
-        total_len = len(batch_group_arr)
-        while idx < total_len and batch_group_arr[idx] == group_id:
-            packed_item = self.res_dataset[idx]  # dict with whatever was serialized
+        for idx in range(start_idx, self.group_ends[ordinal_idx]):
+            packed_item = self.res_dataset[self.document_indices[idx]]
             item = self._cut_instruction_token(packed_item, dtype=np.int64, sample_idx=idx)
+            for key, values in self._field_cache.items():
+                item[key] = values[idx]
             group_lst.append(item)
-            idx += 1
 
         return group_lst
 
     # ------------- Internal helpers ------------------
     def _get_field_array(self, key: str) -> np.ndarray:
+        if key in getattr(self, "_field_cache", {}):
+            return self._field_cache[key]
         if key in self.side_meta:
             return self.side_meta[key]
         # try to pull from packed datasets
         if hasattr(self.res_dataset, "datasets") and key in self.res_dataset.datasets:
             # build a big array once
-            return np.array([self.res_dataset[i][key] for i in range(len(self.res_dataset))])
+            values = []
+            for i in self.document_indices:
+                value = np.asarray(self.res_dataset[i][key]).reshape(-1)
+                if len(value) != 1:
+                    raise ValueError(f"Group field {key} must contain one integer per sample")
+                values.append(value[0])
+            return np.asarray(values, dtype=np.int64)
 
         raise KeyError(f"Field '{key}' not found in packed dataset or side_meta.")
 

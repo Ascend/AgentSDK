@@ -626,25 +626,18 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         logger.info("fully async training finished!!!")
 
     async def _maybe_sync_final_weights(self) -> None:
-        """Sync the final weights to rollout only if the current version was not published yet.
-
-        The last ``fit_step`` already publishes ``current_param_version`` when
-        ``local_trigger_step == 1``, so dedupe against the last published version
-        instead of ``test_freq``: the old check only skipped when
-        ``test_freq`` happened to divide the version, which saved the same
-        version twice and raced the second write with the aggregation of the first.
-        """
-        if self.current_param_version <= self.last_synced_param_version:
-            logger.info(
-                f"[FullyAsyncTrainer] Training loop ended, weights for param_version="
-                f"{self.current_param_version} already synced, skip final sync"
-            )
+        """Sync the final weights to rollout if the loop ended mid-trigger cycle."""
+        if self.local_trigger_step <= 1:
             return
         logger.info(
             f"[FullyAsyncTrainer] Training loop ended, syncing final weights to rollout "
             f"(param_version={self.current_param_version}, local_trigger_step={self.local_trigger_step}, "
             f"trigger_parameter_sync_step={self.trigger_parameter_sync_step})"
         )
+        # A partial trigger cycle contains newer actor weights. Publish under a
+        # fresh version; never overwrite a version still being aggregated.
+        self.current_param_version += 1
+        self.local_trigger_step = 1
         await self._fit_update_weights()
 
     def _shutdown_sample_queue(self, success_msg: str) -> None:

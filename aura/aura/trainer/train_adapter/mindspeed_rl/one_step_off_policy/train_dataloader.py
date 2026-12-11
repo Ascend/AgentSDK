@@ -69,6 +69,8 @@ class TrainDataLoader(DataLoader):
             # Add prompt_id and mini_batch_id (keep them as python objects or convert to tensors as ints)
             out["prompt_id"] = [s["prompt_id"] for s in flat_samples]
             out["mini_batch_id"] = [s["mini_batch_id"] for s in flat_samples]
+            out["batch_group"] = [s.get("batch_group", 0) for s in flat_samples]
+            out["prompts"] = out["input_ids"]
 
             for add_key in self.dataset_additional_keys:
                 if add_key in flat_samples[0]:
@@ -97,10 +99,15 @@ class TrainDataLoader(DataLoader):
 
 # Optimized data loader
 def optimize_train_dataloader(actor_config, validate_num_samples, consumed_train_samples):
+    if not isinstance(consumed_train_samples, int) or consumed_train_samples < 0:
+        raise ValueError("consumed_train_samples must be a non-negative integer")
+    if consumed_train_samples % actor_config.global_batch_size:
+        logger.warning("consumed_train_samples is not divisible by global_batch_size; "
+                       "resuming with the legacy floor-division group offset")
     logger.info(">>> optimize initializing train DataLoader")
     train_ds, _, _ = build_train_valid_test_datasets(
         data_prefix=[
-            actor_config.data_path,
+            getattr(actor_config, "train_data_path", None) or actor_config.data_path,
         ],
         splits_string=actor_config.split,
         seq_length=actor_config.seq_length,
@@ -118,9 +125,9 @@ def optimize_train_dataloader(actor_config, validate_num_samples, consumed_train
         no_shuffle=actor_config.no_shuffle,
         groups_per_step=1,
     )
+    # Keep the legacy whole-group iteration and checkpoint offset. Parquet's
+    # fixed-size scheduling contract must not reject existing packed datasets.
     data_iters = iter(rollout_dataloader)
-
-    # Skip already processed data samples
-    [next(data_iters) for _ in range(consumed_train_samples // actor_config.global_batch_size)]
-
-    return data_iters
+    for _ in range(consumed_train_samples // actor_config.global_batch_size):
+        next(data_iters)
+    return data_iters, None, None

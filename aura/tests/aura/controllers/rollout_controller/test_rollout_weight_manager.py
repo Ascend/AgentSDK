@@ -435,6 +435,7 @@ class TestAggregateHFWeights:
 
             with pytest.raises(RuntimeError, match="worker failure"):
                 mgr.aggregate_hf_weights("/shards", "/out.safetensors")
+            assert not any("aggregate weights succeed" in str(c) for c in mgr.logger.info.call_args_list)
 
     def test_no_result_raises(self, fake_env):
         """aggregate_hf_weights raises RuntimeError when queue.get fails."""

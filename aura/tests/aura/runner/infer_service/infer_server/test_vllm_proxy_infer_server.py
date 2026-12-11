@@ -347,3 +347,36 @@ class TestVLLMProxyInferServer:
         )
 
         await server.cancel_requests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("servers", [
+    {"chat_server": ["http://a", "http://b"]},
+    {"chat_server": "http://proxy", "decode_server_list": ["http://a", "http://b"]},
+])
+async def test_reset_prefix_cache_all_servers(mock_dependencies, servers):
+    from aura.runner.infer_service.infer_server.vllm_proxy_infer_server import VLLMProxyInferServer
+    server = VLLMProxyInferServer(model_name="model", **servers)
+    client = mock_dependencies["async_client"]
+    client.post.return_value = MagicMock(status_code=200, content=b"")
+    await server.reset_prefix_cache()
+    assert [c.args[0] for c in client.post.await_args_list] == [
+        "http://a/reset_prefix_cache", "http://b/reset_prefix_cache"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["network", "http", "false", "negative_ack"])
+async def test_reset_prefix_cache_propagates_failure(mock_dependencies, failure):
+    from aura.runner.infer_service.infer_server.vllm_proxy_infer_server import VLLMProxyInferServer
+    server = VLLMProxyInferServer(model_name="model", chat_server="http://a")
+    client = mock_dependencies["async_client"]
+    response = MagicMock(status_code=200, content=b"false")
+    response.json.return_value = False if failure == "false" else {"success": False}
+    if failure == "network":
+        client.post.side_effect = RuntimeError("network unavailable")
+    elif failure == "http":
+        response.status_code = 503
+    client.post.return_value = response
+    with pytest.raises(RuntimeError):
+        await server.reset_prefix_cache()

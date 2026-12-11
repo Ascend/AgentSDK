@@ -41,6 +41,35 @@ def padding_dict_to_tensor_dict(experience_data: Dict[str, Union[Tensor, List[Te
     return experience_batch
 
 
+def _padding_prompt_batch(experience_data: Dict[str, Union[Tensor, List[Tensor]]]):
+    """Pad rollout prompt tensors while preserving native Parquet metadata."""
+    if "__aura_metadata__" not in experience_data and "sample_uid" not in experience_data:
+        return padding_dict_to_tensor_dict(experience_data)
+    experience_batch = {}
+    experience_data_length = []
+    non_tensor_columns = {}
+    for experience_column, value in experience_data.items():
+        if not len(value) or not all(torch.is_tensor(exp) for exp in value):
+            non_tensor_columns[experience_column] = value
+            continue
+        value = [exp.reshape(1) if exp.ndim == 0 else exp for exp in value]
+        max_length = max(len(exp) for exp in value)
+        padded_tensors = [
+            torch.nn.functional.pad(exp, (0, max_length - len(exp)), mode='constant', value=0) for exp in value
+        ]
+        experience_batch[experience_column] = torch.stack(padded_tensors, dim=0)
+        experience_data_length.extend([torch.tensor(len(exp)) for exp in value])
+    experience_batch['original_length'] = torch.stack(experience_data_length) if experience_data_length else torch.empty(0)
+    if non_tensor_columns:
+        # InferDataManager preserves this mapping atomically with the tensor rows.
+        # A TensorDict must not coerce native answers/metadata into tensors.
+        experience_batch['__aura_tensor_columns__'] = tuple(k for k in experience_batch if k != 'original_length')
+        experience_batch.update(non_tensor_columns)
+        return experience_batch
+    experience_batch = TensorDict.from_dict(experience_batch)
+    return experience_batch
+
+
 def remove_padding_tensor_dict_to_dict(data_dict: TensorDict[str, Union[Tensor, List[Tensor]]]):
     remove_padding_tensors = {}
     if data_dict is None:
@@ -48,12 +77,18 @@ def remove_padding_tensor_dict_to_dict(data_dict: TensorDict[str, Union[Tensor, 
     if 'original_length' not in data_dict.keys():
         return data_dict
     data_lengths = data_dict['original_length']
-    for idx, (key, dict_value) in enumerate(data_dict.items()):
-        if key == 'original_length':
+    tensor_columns = data_dict.get('__aura_tensor_columns__')
+    offset = 0
+    for key, dict_value in data_dict.items():
+        if key in ('original_length', '__aura_tensor_columns__'):
+            continue
+        if tensor_columns is not None and key not in tensor_columns:
+            remove_padding_tensors[key] = dict_value
             continue
         remove_padding_tensors[key] = truncate_rows(
-            dict_value, data_lengths[idx * len(dict_value) : (idx + 1) * len(dict_value)]
+            dict_value, data_lengths[offset : offset + len(dict_value)]
         )
+        offset += len(dict_value)
     return remove_padding_tensors
 
 
@@ -166,12 +201,12 @@ def truncate_rows(tensor: torch.Tensor, index_tensor: torch.Tensor, left_pad: bo
     truncated_tensors = []
 
     for i in range(mbs):
-        # Handle the case of an empty row (e.g., padding tokens)
-        if index_tensor[i].item() == 0 and tensor[i, 0].item() == -1:
-            truncated_row = torch.tensor([], dtype=torch.int32).cpu()
+        trunc_idx = int(index_tensor[i].item())
+        # An entire answer column can be empty. Do not read column zero or
+        # use -0 slicing (which would retain the complete padded row).
+        if trunc_idx == 0:
+            truncated_row = tensor[i, :0].cpu()
         else:
-            # Get the truncation index for the current row
-            trunc_idx = index_tensor[i].item()
             # Truncate the current row
             if left_pad:
                 truncated_row = tensor[i, -trunc_idx:].cpu()
@@ -203,7 +238,11 @@ def put_prompts_experience(
 
     """
 
-    prompts = batch["prompts"]
+    prompts = batch.get("prompts", batch.get("input_ids"))
+    if prompts is None:
+        raise ValueError("batch must contain prompts or input_ids")
+    if n_samples_per_prompt < 1:
+        raise ValueError("n_samples_per_prompt must be positive")
     prompt_length = []
     for prompt in prompts:
         for _ in range(n_samples_per_prompt):
@@ -216,7 +255,12 @@ def put_prompts_experience(
             prompts.append(copy.deepcopy(prompt))
 
     add_vals = {}
-    for add_keys in dataset_additional_keys:
+    keys = list(dataset_additional_keys or [])
+    if "__aura_metadata__" in batch:
+        keys.append("__aura_metadata__")
+    if "sample_uid" in batch and "sample_uid" not in keys:
+        keys.append("sample_uid")
+    for add_keys in keys:
         if add_keys in batch.keys():
             values = []
             for value in batch[add_keys]:
@@ -230,4 +274,4 @@ def put_prompts_experience(
         indexes = [i for i in range(len(prompt_length))]
 
     data_dict = dict({"prompt_length": prompt_length, "prompts": prompts}, **add_vals)
-    return padding_dict_to_tensor_dict(data_dict), indexes
+    return _padding_prompt_batch(data_dict), indexes

@@ -66,7 +66,13 @@ def _validate_fully_async_config(config) -> None:
 
 def start_train_controller(actor_worker, config):
     from aura.controllers.train_controller.train_controller import TrainController
-    from aura.trainer.train_adapter.mindspeed_rl.utils.default_train_dataloader import default_train_dataloader
+    from functools import partial
+    from aura.trainer.train_adapter.verl.data.parquet_dataloader import build_rollout_dataloaders
+    from aura.trainer.train_adapter.verl.data.format_resolver import option
+    loader_factory = partial(build_rollout_dataloaders, data_config=config.data,
+                             tokenizer=tokenizer, processor=processor,
+                             model_path=config.actor_rollout_ref.model.path,
+                             trainer_config=config.trainer)
 
     controller = TrainController(
         actor_worker=actor_worker,
@@ -79,9 +85,9 @@ def start_train_controller(actor_worker, config):
         weight_save_dir=config.extras.weight_save_dir,
         delta=config.extras.delta,
         data_loader=config.extras.data_loader,
-        initialize_rollout_dataloader=default_train_dataloader,
+        initialize_rollout_dataloader=loader_factory,
         consumed_train_samples=config.extras.consumed_train_samples,
-        data_optimized=False,
+        data_optimized=option(config.extras.data_loader, "data_optimized", False),
     )
     return controller
 
@@ -330,19 +336,19 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
             raise ValueError("one-step resume requires checkpoint save_contents to include hf_model")
         env["AURA_RESUME_HF_PATH"] = hf_path
 
-    # 异步提交 rollout 任务
+    # Submit the rollout task asynchronously.
     ref = start_rollout.options(
         runtime_env={"env_vars": env},
         scheduling_strategy=NodeAffinitySchedulingStrategy(
             node_id=ray.get_runtime_context().node_id,
-            soft=False,  # 强制硬亲和
+            soft=False,  # Require hard node affinity.
         )
     ).remote(rollout_config=rollout_config, agent_service=agent_service, infer_service=infer_service)
 
-    # 在新线程里监控 rollout 异常
+    # Monitor rollout failures in a separate thread.
     def monitor_rollout():
         try:
-            ray.get(ref)  # 这里阻塞直到 rollout 完成或抛异常
+            ray.get(ref)  # Wait until rollout completes or raises an exception.
         except Exception as e:
             logger.error(f"Rollout failed: {e}", exc_info=True)
             os._exit(1)
@@ -351,7 +357,7 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
 
     threading.Thread(target=monitor_rollout, daemon=True).start()
 
-    # 主流程继续执行，不会被阻塞
+    # Continue the main execution without blocking.
     logger.info(f"{train_config=}, {work_mode=}")
 
     if not hasattr(train_config, "async_training"):
@@ -373,20 +379,22 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
 
 @ray.remote
 def start_dummy_train(work_mode, train_config, rollout_config, agent_service, infer_service):
+    from aura.trainer.train_adapter.verl.data.format_resolver import synchronize_data_optimized
+    synchronize_data_optimized(train_config, rollout_config, work_mode)
     from aura.trainer.rollout.rollout_service import start_rollout
 
-    # 异步提交 rollout 任务
+    # Submit the rollout task asynchronously.
     start_rollout.options(
         scheduling_strategy=NodeAffinitySchedulingStrategy(
             node_id=ray.get_runtime_context().node_id,
-            soft=False,  # 强制硬亲和
+            soft=False,  # Require hard node affinity.
         )
     ).remote(rollout_config=rollout_config, agent_service=agent_service, infer_service=infer_service)
 
-    # 主流程继续执行，不会被阻塞
+    # Continue the main execution without blocking.
     logger.info(f"{train_config=}, {work_mode=}")
 
-    # 只启动train controller即可
+    # Start only the training controller.
     controller = start_train_controller(None, train_config)
     controller.initialize_dispatch()
     controller.initialize_train_server()

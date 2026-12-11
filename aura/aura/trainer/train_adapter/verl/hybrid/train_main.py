@@ -101,6 +101,8 @@ class HybridTaskRunner(TaskRunner):
         logger.info(f"TaskRunner hostname: {socket.gethostname()}, PID: {os.getpid()}")
         logger.info(f"Config: {OmegaConf.to_container(config, resolve=True)}")
         OmegaConf.resolve(config)
+        from aura.trainer.train_adapter.verl.data.format_resolver import validate_hybrid_source
+        validate_hybrid_source(config)
 
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
         self.add_critic_worker(config)
