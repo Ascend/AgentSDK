@@ -22,31 +22,37 @@ import os
 import sys
 from pathlib import Path
 
-import hydra
-
-from third_party.rl.mindspeed_rl.mindspeed_rl.config_cls.data_handler_config import DataHandlerConfig
-from third_party.rl.mindspeed_rl.mindspeed_rl.config_cls.validate_config import validate_data_handler_config
-from third_party.rl.mindspeed_rl.mindspeed_rl.datasets.indexed_dataset import IndexedDatasetBuilder
-from third_party.rl.mindspeed_rl.mindspeed_rl.datasets.preprocess_data import (
-    merge_datasets,
-    build_splitter,
-    cut_range_to_subs,
-    handle_subset,
-)
-from third_party.rl.mindspeed_rl.mindspeed_rl.utils.tokenizer import get_tokenizer
-from third_party.rl.mindspeed_rl.mindspeed_rl.datasets.data_handler import build_dataset, get_dataset_handler
-from third_party.rl.mindspeed_rl.mindspeed_rl.utils.loggers import Loggers
-
-logger = Loggers(name="process_data")
 cur_file_dir = Path(__file__).absolute().parent
 
 TEMPLATES_DIR = os.path.join(cur_file_dir, "./configs/model/templates.json")
 
-config_name = sys.argv.pop(1)
-
 
 def preprocess(config):
-    args = DataHandlerConfig(config)
+    output_format = config.get("output_format", "bin_idx")
+    if output_format == "parquet":
+        if __package__:
+            from .parquet_preprocess import preprocess_parquet
+        else:
+            from parquet_preprocess import preprocess_parquet
+        return preprocess_parquet(config)
+    if output_format != "bin_idx":
+        raise ValueError("output_format must be parquet or bin_idx")
+
+    # Keep bin/idx dependencies and validation out of the tokenizer-free path.
+    from third_party.rl.mindspeed_rl.mindspeed_rl.config_cls.data_handler_config import DataHandlerConfig
+    from third_party.rl.mindspeed_rl.mindspeed_rl.config_cls.validate_config import validate_data_handler_config
+    from third_party.rl.mindspeed_rl.mindspeed_rl.datasets.indexed_dataset import IndexedDatasetBuilder
+    from third_party.rl.mindspeed_rl.mindspeed_rl.datasets.preprocess_data import (
+        merge_datasets, build_splitter, cut_range_to_subs, handle_subset,
+    )
+    from third_party.rl.mindspeed_rl.mindspeed_rl.utils.tokenizer import get_tokenizer
+    from third_party.rl.mindspeed_rl.mindspeed_rl.datasets.data_handler import build_dataset, get_dataset_handler
+    from third_party.rl.mindspeed_rl.mindspeed_rl.utils.loggers import Loggers
+
+    logger = Loggers(name="process_data")
+    # MindSpeed rejects unknown keys; this switch belongs to this CLI only.
+    handler_config = {key: value for key, value in config.items() if key != "output_format"} if "output_format" in config else config
+    args = DataHandlerConfig(handler_config)
     validate_data_handler_config(args)
 
     if args.merge_group_keys is not None:
@@ -104,9 +110,13 @@ def preprocess(config):
                 os.remove(idx_file.replace('.idx', '.bin'))
 
 
-@hydra.main(config_path="../configs/datasets", config_name=config_name)
-def main(config):
-    preprocess(config)
+def main():
+    import hydra
+
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: preprocess_data.py <dataset_config> [Hydra overrides]")
+    config_name = sys.argv.pop(1)
+    hydra.main(config_path="../configs/datasets", config_name=config_name)(preprocess)()
 
 
 if __name__ == '__main__':
