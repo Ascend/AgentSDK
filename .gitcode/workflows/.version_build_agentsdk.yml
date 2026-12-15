@@ -34,8 +34,8 @@ on:
         type: string
 
 jobs:
-  JOB_compile:
-    name: JOB_compile
+  JOB_build:
+    name: JOB_build
     select: selected_by_default
     runs-on: [ self-hosted, arm, cpu=16 ]
     container:
@@ -58,7 +58,7 @@ jobs:
           cd makeself
           patch -p1 < ../makeself-2.5.0.patch
 
-      - name: compile
+      - name: build
         run: |
           set -ex
           cd ${ATOMGIT_WORKSPACE}/${{ inputs.servicename }}/script
