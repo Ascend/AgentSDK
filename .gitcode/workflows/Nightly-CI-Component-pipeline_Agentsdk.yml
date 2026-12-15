@@ -40,7 +40,7 @@ stages:
     select: selected_by_default
     jobs:
       Build_arm:
-        name: Nightly_Build_arm
+        name: Build_arm
         uses: .gitcode/workflows/.version_build_agentsdk.yml
         with:
           IMAGE_FLAG: "swr.cn-north-4.myhuaweicloud.com/ascend-mindx/mindx_arm:SDK_20251230_1"
@@ -54,8 +54,8 @@ stages:
     name: 镜像构建
     select: selected_by_default
     jobs:
-      Build_nightly_image:
-        name: Build_nightly_image
+      Nightly_image_assembly:
+        name: Nightly_image_assembly
         uses: pipelineascode/buildkit-dev/.gitcode/workflows/reusable-build-image.yml@v1.0.1
         with:
           dockerfile_url: "https://gitcode.com/Ascend/pytest-infra/blob/main/resources/dockerfile/Dockerfile.mindsdk_agent"
