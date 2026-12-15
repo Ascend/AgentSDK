@@ -1,11 +1,6 @@
 name: poc-PR-pipeline_agentsdk
 
 on:
-  pull_request_target:
-    branches: [ 'tech_26.1.0', 'tech_v26.2.0', 'tech_v26.3.0' ]
-    types:
-      - open
-      - update
   pr_comment:
     types: [created]
     keyword: '^rebuild_poc$'
