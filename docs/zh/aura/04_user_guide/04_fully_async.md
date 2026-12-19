@@ -220,7 +220,7 @@ verl_conf:
 
 **推理引擎配置（infer_instances）：**
 
-分离模式下，`infer_instances` 中的以下参数无需手动配置，启动脚本会自动从推理集群获取并替换（[替换逻辑详见 start_verl_train_cluster.sh](../../../../aura/scripts/train/start_verl_train_cluster.sh)）：
+分离模式下，`infer_instances` 中的以下参数无需手动配置，启动脚本会自动从推理集群获取并替换（具体逻辑详见[start_verl_train_cluster.sh](../../../../aura/scripts/train/start_verl_train_cluster.sh)）：
 
 - `chat_server`：推理服务地址（由启动脚本用推理主节点 IP 拼接）
 - `prefill_server_list`：Prefill 实例地址列表（由启动脚本根据推理节点 IP 自动计算）
@@ -373,7 +373,7 @@ bash scripts/start_rl_with_verl_vllm.sh
 
 分离模式下训练集群会等待推理集群启动完成后才开始训练。如果推理集群启动较慢，训练日志中会持续打印：
 
-```text
+```output
 [WARN] external vllm cluster is not ready, waiting 5 seconds...
 ```
 
@@ -383,12 +383,12 @@ bash scripts/start_rl_with_verl_vllm.sh
 
 推理端日志会打印staleness与队列状态。以 `max_required_samples` 为 96 为例，当反压触发时出现：
 
-```text
+```output
 [async-rollout] backpressure triggered: staleness=.../96, queue_size=.../96, current_weight_version=...
 ```
 
 当权重同步发生时出现：
 
-```text
+```output
 [async-rollout] weights reloaded: new_version=..., staleness_reset_to=...
 ```

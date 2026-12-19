@@ -244,7 +244,7 @@ bash scripts/start_rl_with_verl_vllm.sh
 
 启动日志中会打印以下信息：
 
-```text
+```output
 [INFO] NODE_TYPE: hybrid
 [INFO] work_mode: hybrid
 ```

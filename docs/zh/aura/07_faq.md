@@ -6,7 +6,7 @@
 
 启动 Aura 后，出现如下报错信息。
 
-```text
+```output
 eth0: error fetching interface information: Device not found
 [ERROR] [ 26-05-21 10:47:56 ] can not get IP from eth0
 ```
@@ -17,7 +17,7 @@ eth0: error fetching interface information: Device not found
 
 **解决方案<a name="faq_001_solution"></a>**
 
-请检查您容器内的网络配置，并将环境变量 DEFAULT_SOCKET_IFNAME 的值修改为当前环境中实际存在的、且包含正确本地IP的网络接口名称（例如 br0、eth0 或 enp189s0f0 等）。
+请检查容器内的网络配置，并将环境变量 DEFAULT_SOCKET_IFNAME 的值修改为当前环境中实际存在的、且包含正确本地IP的网络接口名称（例如 br0、eth0 或 enp189s0f0 等）。
 
 具体示例如下：
 
@@ -29,7 +29,7 @@ eth0: error fetching interface information: Device not found
 
 2. 假设得到打印信息（部分）为：
 
-    ```text
+    ```output
     docker0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
             inet 172.17.0.1  netmask 255.255.0.0  broadcast 172.17.255.255
 
@@ -157,7 +157,7 @@ cd verl
 git checkout e9972368aa6a6078eacd7f0678bdfdd0196ce7b5
 ```
 
-## 提示vllm缺少fused_moe.runner模块<a name="faq_008"></a>
+## 提示vLLM缺少fused_moe.runner模块<a name="faq_008"></a>
 
 **问题现象<a name="faq_008_phenomenon"></a>**
 
@@ -169,13 +169,13 @@ ModuleNotFoundError: No module named 'vllm.model_executor.layers.fused_moe.runne
 
 **原因分析<a name="faq_008_analysis"></a>**
 
-vllm 0.16.0rc1版本没有这个runner目录，一直到0.16.1rc0版本才有，建议直接切换到指定commit版本。
+vLLM 0.16.0rc1版本没有这个runner目录，一直到0.16.1rc0版本才有，建议直接切换到指定commit版本。
 
-vllm和vllm-ascend版本对应链接可参考：[vllm-ascend 版本发布策略](https://docs.vllm.com.cn/projects/ascend/en/latest/community/versioning_policy.html)。
+vLLM和vLLM Ascend版本对应链接可参考：[vLLM Ascend版本发布策略](https://docs.vllm.com.cn/projects/ascend/en/latest/community/versioning_policy.html)。
 
 **解决方案<a name="faq_008_solution"></a>**
 
-将vllm切换到对应版本。
+将vLLM切换到对应版本。
 
 ```shell
 git clone https://github.com/vllm-project/vllm.git
@@ -201,11 +201,11 @@ Failed to import Triton kernels. Please make sure your triton version is compati
 
 **原因分析<a name="faq_010_analysis"></a>**
 
-这个是vllm在判断当前环境是不是CUDA环境，如果不是CUDA环境就会抛一个ERROR，然后进入ascend-vllm的流程。
+这个是vLLM在判断当前环境是不是CUDA环境，如果不是CUDA环境就会抛一个ERROR，然后进入ascend-vllm的流程。
 
 **解决方案<a name="faq_010_solution"></a>**
 
-vllm内部代码逻辑，无需解决，仅为打印提示，不会中断主流程，建议排查其他错误原因。
+vLLM内部代码逻辑，无需解决，仅为打印提示，不会中断主流程，建议排查其他错误原因。
 
 ## 编译安装vllm-ascend时，提示缺少文件moe_distribute_comm_ctx.h<a name="faq_011"></a>
 
@@ -229,25 +229,25 @@ vllm-ascend对于A3服务器，在CMake编译算子时，缺少头文件路径�
 export CPLUS_INCLUDE_PATH=/usr/local/Ascend/cann-9.0.0/opp/built-in/op_impl/ai_core/tbe/impl/ops_transformer/ascendc/common/inc/kernel:${CPLUS_INCLUDE_PATH}
 ```
 
-## 提示http连接失败<a name="faq_012"></a>
+## 提示HTTP连接失败<a name="faq_012"></a>
 
 **问题现象<a name="faq_012_phenomenon"></a>**
 
 启动脚本后，出现如下报错信息：
 
-```shell
+```output
 httpcore.ConnectError: All connection attempts failed
 ```
 
 **原因分析<a name="faq_012_analysis"></a>**
 
-环境中存在http代理，导致InferExecutor调用vLLM接口时网络连接失败。
+环境中存在HTTP代理，导致InferExecutor调用vLLM接口时网络连接失败。
 
 **解决方案<a name="faq_012_solution"></a>**
 
 通过 `export` 指令查看所有环境变量，将代理相关的环境变量 `unset` 掉。
 
-```bash
+```shell
 unset http_proxy
 unset https_proxy
 ```
@@ -302,7 +302,7 @@ ConnectionError: Could not find any running Ray instance. Please specify the one
 
 **解决方案<a name="faq_014_solution"></a>**
 
-尝试手动起Ray，判断是否是环境存在问题，执行下面的指令前需保证指令使用的端口没有被占用：
+尝试手动启动Ray，判断是否是环境存在问题，执行下面的指令前需保证指令使用的端口没有被占用：
 
 ```shell
 ray start --head --port=7894 --dashboard-port=7895
