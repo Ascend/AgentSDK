@@ -115,7 +115,7 @@ verl_conf:
 
 - [hosts.conf](../../../../../aura/configs/hosts.conf)
 
-```shell
+```text
 # [单机训练+推理]
 # 单机，训推共节点部署, 方便本地调测
 # host,index,train_master_index,infer_master_index(可选)
@@ -180,7 +180,7 @@ clean_old_ckpt=0
 
 ### 配置ASCEND_RT_VISIBLE_DEVICES
 
-配置可用的NPU的卡数。
+配置可用的NPU卡数。
 
 ```shell
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
