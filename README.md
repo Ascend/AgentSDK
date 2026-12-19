@@ -14,7 +14,7 @@
 <span style="font-size:14px;">
 
 🔹 **[2026-07-08]**：🚀 **Aura**新增支持Qwen3-14B模型，并提供[快速入门指南](./docs/zh/aura/models/qwen3-14b_quick_start/qwen3-14b-hybrid.md)<br>
-🔹 **[2026-06-12]**：🚀 **Aura**新增支持Qwen3-4B、 Qwen3-8B、Qwen3-32B、 Qwen3-30B-A3B模型，并提供[快速入门指南](./docs/zh/aura/models)<br>
+🔹 **[2026-06-12]**：🚀 **Aura**新增支持Qwen3-4B、Qwen3-8B、Qwen3-32B、Qwen3-30B-A3B模型，并提供[快速入门指南](./docs/zh/aura/models)<br>
 🔹 **[2026-04-25]**：🚀 发布Agent SDK全新训推调框架**Aura**，支持训推共卡与训推分离模式<br>
 
 </span>

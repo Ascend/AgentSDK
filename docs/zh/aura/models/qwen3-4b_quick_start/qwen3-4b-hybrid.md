@@ -117,7 +117,7 @@ verl_conf:
 
 修改为单机对应的 IP 地址：
 
-```shell
+```text
 # [单机训练+推理]
 # 单机，训推共节点部署, 方便本地调测
 # host,index,train_master_index,infer_master_index(可选)

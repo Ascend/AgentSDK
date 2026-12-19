@@ -81,7 +81,7 @@ class BaseEnv(ABC):
 | 方法名         | 说明                           |
 |-------------|------------------------------|
 | `reset`     | 重置环境，返回初始观测和附加信息             |
-| `step`      | 执行动作，返回 (观测、奖励、是否终止、附加信息) |
+| `step`      | 执行动作，返回（观测、奖励、是否终止、附加信息） |
 | `from_dict` | 从配置字典创建环境实例                  |
 
 **文件位置**: `aura/runner/agent_engine_wrapper/base/environment/base_env.py`

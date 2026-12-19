@@ -16,7 +16,7 @@ Aura提供两种构建运行环境的方式，用户可根据实际情况任选�
 
 2. **在CANN 9.0.0容器中使用一键拉起脚本**
 
-    如果您已经在CANN 9.0.0的基础镜像容器内，可以执行一键拉起脚本完成Aura及其所有依赖（vLLM、vllm-ascend、MindSpeed、Megatron-LM、verl、transformers等）的安装。具体操作请参见“[使用一键式环境配置脚本build_env.sh](02_installation_guide.md#方式二使用一键式环境配置脚本build_envsh)”。
+    如果用户已经在CANN 9.0.0的基础镜像容器内，可以执行一键拉起脚本完成Aura及其所有依赖（vLLM、vllm-ascend、MindSpeed、Megatron-LM、verl、transformers等）的安装。具体操作请参见“[使用一键式环境配置脚本build_env.sh](02_installation_guide.md#方式二使用一键式环境配置脚本build_envsh)”。
 
 > [!NOTE]
 > 预构建镜像中的代码为镜像构建时刻的快照，可能与代码仓发布分支的最新代码不一致。进入容器后建议先检查本地与远程对应分支的最新commit是否一致，如不一致可拉取最新代码更新，再按本文档进行配置和启动。
@@ -163,4 +163,4 @@ bash scripts/start_rl_with_verl_vllm.sh
 > [!NOTE]
 > 「—」表示该模型当前未提供对应模式的一键拉起样例；「✓ 支持」为对应场景样例的链接。
 
-**Aura 支持的后端与模型列表请参考[支持推理后端](10_appendix.md#支持的推理后端)，[支持训练后端](10_appendix.md#支持的训练后端)，[支持Agent后端](10_appendix.md#支持的Agent后端)，[支持模型列表](10_appendix.md#支持的模型列表)**
+**Aura 支持的后端与模型列表请参考[支持推理后端](10_appendix.md#支持的推理后端)、[支持训练后端](10_appendix.md#支持的训练后端)、[支持Agent后端](10_appendix.md#支持的Agent后端)、[支持模型列表](10_appendix.md#支持的模型列表)**

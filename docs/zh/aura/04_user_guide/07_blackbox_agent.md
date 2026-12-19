@@ -212,8 +212,8 @@
 自定义轨迹聚合函数（traj_refine_func），负责将从TrajProxy拉取的原始请求/响应记录（`List[RequestRecord]`）聚合为层级化轨迹（`Episode`）。如果场景与默认行为一致，可以跳过此步骤。
 
 > [!NOTE]
-> 完整实现可参考内置轨迹聚合函数：[ozy_token_traj_refine_func](../../../../aura/agents/proxy_agent/math/ozy_traj_refine_reward.py)
-> 自定义函数实现后需要同步修改训练配置[共卡训练配置文件](../../../../aura/configs/train/verl_train_hybrid_A3_t16_qwen3_8b_blackbox_math_fsdp.yaml) 中 `traj_refine_func` 为对应函数路径
+> 完整实现可参考内置轨迹聚合函数：[ozy_token_traj_refine_func](../../../../aura/agents/proxy_agent/math/ozy_traj_refine_reward.py)。
+> 自定义函数实现后需要同步修改训练配置[共卡训练配置文件](../../../../aura/configs/train/verl_train_hybrid_A3_t16_qwen3_8b_blackbox_math_fsdp.yaml) 中 `traj_refine_func` 为对应函数路径。
 
 ### （可选）步骤：实现奖励函数
 
@@ -221,7 +221,7 @@
 
 > [!NOTE]
 > 步骤级奖励的实现可参考 [math_res_reward_fn](../../../../aura/agents/proxy_agent/math/ozy_math_reward.py)。
-> 自定义函数实现后需要同步修改训练配置 [共卡训练配置文件](../../../../aura/configs/train/verl_train_hybrid_A3_t16_qwen3_8b_blackbox_math_fsdp.yaml) 中 `res_reward_func` 为对应函数路径
+> 自定义函数实现后需要同步修改训练配置 [共卡训练配置文件](../../../../aura/configs/train/verl_train_hybrid_A3_t16_qwen3_8b_blackbox_math_fsdp.yaml) 中 `res_reward_func` 为对应函数路径。
 
 ### 步骤三：启动训练
 
@@ -240,7 +240,7 @@
 
 ## 与白盒 Agent 对比
 
-| 维度 | 白盒 Agent (rLLM) | 黑盒 Agent (vaee) |
+| 维度 | 白盒 Agent (rLLM) | 黑盒 Agent (VAEE) |
 |------|-------------------|-------------------|
 | Agent 运行位置 | 训练框架内 | 外部独立服务 |
 | 通信方式 | 进程内调用 | HTTP |
