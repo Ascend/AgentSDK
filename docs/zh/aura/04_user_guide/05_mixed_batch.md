@@ -38,7 +38,7 @@
 > [!TIP] 提示
 > 如果集群资源有限，希望训练和推理共享同一组卡，可参考[训推共卡模式使用指南](02_hybrid.md)。
 > 如果希望运行标准的分离模式（每次权重更新处理一个batch），详情可参考[训推单步异步分离使用指南](03_one_step_off.md)。
-> 如果需要提升训练速度，减少长尾，建议参考[训推全异步分离使用指南](04_fully_async.md)
+> 如果需要提升训练速度，减少长尾，建议参考[训推全异步分离使用指南](04_fully_async.md)。
 
 ### 与其它模式的区别
 
@@ -189,7 +189,7 @@ verl_conf:
 
 **推理引擎配置（infer_instances）：**
 
-分离模式下，`infer_instances` 中的以下参数无需手动配置，启动脚本会自动从推理集群获取并替换（[替换逻辑详见 start_verl_train_cluster.sh](../../../../aura/scripts/train/start_verl_train_cluster.sh)）：
+分离模式下，`infer_instances` 中的以下参数无需手动配置，启动脚本会自动从推理集群获取并替换（具体逻辑详见[start_verl_train_cluster.sh](../../../../aura/scripts/train/start_verl_train_cluster.sh)）：
 
 - `chat_server`：推理服务地址（由启动脚本用推理主节点IP拼接）
 - `prefill_server_list`：Prefill实例地址列表（由启动脚本根据推理节点IP自动计算）
@@ -395,13 +395,13 @@ iter_4 → input_weight_version=4 → required_version=5 不匹配 → 跳过（
 
 启动日志中确认工作模式：
 
-```text
+```output
 [INFO] work_mode: one_step_off
 ```
 
 运行时日志中可搜索以下关键词确认版本控制行为：
 
-```text
+```output
 |perf-stat|rollout| update_weights ... skip update weights    # 版本被跳过
 |perf-stat|rollout| update_weights ... do update weights      # 版本匹配，执行更新
 ```
