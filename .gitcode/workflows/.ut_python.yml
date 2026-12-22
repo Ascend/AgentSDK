@@ -45,7 +45,7 @@ jobs:
   JOB_UT:
     name: JOB_UT
     select: selected_by_default
-    runs-on: [ self-hosted, x86, cpu=32 ]
+    runs-on: [ self-hosted, default, x86, cpu=32 ]
     container:
       image: ${{ inputs.IMAGE_FLAG }}
       options: --user root

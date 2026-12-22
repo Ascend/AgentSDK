@@ -37,7 +37,7 @@ jobs:
   JOB_build:
     name: JOB_build
     select: selected_by_default
-    runs-on: [ self-hosted, arm, cpu=16 ]
+    runs-on: [ self-hosted, version, arm, cpu=16 ]
     container:
       image: ${{ inputs.IMAGE_FLAG }}
       options: --user root
