@@ -138,6 +138,7 @@ def fake_env():
         "shutil": fake_shutil,
         "transformers": fake_transformers,
         "aura.base.log.loggers": fake_loggers_mod,
+        "aura.base.utils.weight_publication": types.SimpleNamespace(validate_weight_directory=MagicMock()),
         "aura": fake_aura,
         "aura.base": fake_aura_base,
         "aura.base.log": fake_aura_base_log,
@@ -1385,3 +1386,13 @@ class TestLaunchChunkedFlattenFalse:
                 flatten_list_results=False,
             )
         assert lg.flatten is False
+
+
+def test_single_assembly_worker_failure_propagates(fake_env):
+    assembler = MagicMock()
+    assembler.assemble_split_write_core.side_effect = OSError("write failed")
+    with pytest.raises(RuntimeError, match="Weight assembly worker failed"):
+        fake_env["mod"].assemble_subset_worker(
+            final_dir="/staged", reduce_idx=0, names=["weight"],
+            pp2ep_paths={}, assembler=assembler, num_procs=1,
+        )

@@ -16,22 +16,10 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
-import sys
-import importlib.util
-from unittest.mock import MagicMock
-
-# Mock safetensors before importing the module under test
-mock_safetensors = MagicMock()
-mock_safetensors.__spec__ = importlib.util.spec_from_loader('safetensors', loader=None)
-sys.modules['safetensors'] = mock_safetensors
-
-mock_safetensors_torch = MagicMock()
-mock_safetensors_torch.__spec__ = importlib.util.spec_from_loader('safetensors.torch', loader=None)
-sys.modules['safetensors.torch'] = mock_safetensors_torch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
-from unittest.mock import patch
 from torch import nn
 
 from aura.base.weight_loaders.megatron_weight_loaders import (
@@ -582,13 +570,3 @@ class TestDeepseekMegatronWeightLoader:
             BaseMegatronWeightLoader.deepseek_megatron_weight_loader(
                 actor_weights, model, infer_config, hf_config
             )
-
-
-@pytest.fixture(scope="module", autouse=True)
-def cleanup_registry():
-    """Cleanup mock modules after all tests in this module."""
-    yield
-    modules_to_clean = ['safetensors', 'safetensors.torch']
-    for mod in modules_to_clean:
-        if mod in sys.modules:
-            del sys.modules[mod]

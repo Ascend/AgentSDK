@@ -1069,8 +1069,7 @@ def assemble_subset_worker(
             pid = f"{reduce_idx}_0"
             return assembler.assemble_split_write_core(pp2ep_paths, rc, final_dir, names=names, pid=pid)
         except Exception as e:
-            logger.error(f"split error: {e}")
-            traceback.print_exc()
+            raise RuntimeError("Weight assembly worker failed") from e
         finally:
             rc.close_all()
 
@@ -1209,6 +1208,9 @@ def run_distributed_qwen3_assemble(
         flatten_list_results=True,
         use_pg_if_one=False,
     )
-    lg.get()  # paths, if you need them
+    paths = lg.get()
+    from aura.base.utils.weight_publication import validate_weight_directory
+
+    validate_weight_directory(final_dir, expected_files=paths, expected_ranks=infer_tp * infer_dp)
     logger.info(f"wrote tensors to {final_dir}, took {time.time() - start_time:.2f}s.")
     return weights_version
