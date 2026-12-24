@@ -146,7 +146,8 @@ def test_production_fit_step_weights_before_actor_and_commits_only_after_success
     session.commit_success.side_effect = lambda *args: events.append("commit") or {}
     trainer = SimpleNamespace(global_steps=1, total_train_steps=2, epoch=0, current_param_version=3,
         local_trigger_step=0, config=OmegaConf.create({"algorithm": {"norm_adv_by_std_in_grpo": True}}),
-        _replay_session=session if enabled else None, _fit_generate=AsyncMock(return_value=b))
+        _uses_streaming=lambda: False, _replay_session=session if enabled else None,
+        _fit_generate=AsyncMock(return_value=b))
     for name in ("_fit_start_profile", "_fit_update_local_step", "_fit_dump_data", "_fit_save_checkpoint",
                  "_fit_stop_profile", "_fit_collect_metrics", "_fit_torch_memory", "_fit_postprocess_step"):
         setattr(trainer, name, Mock())

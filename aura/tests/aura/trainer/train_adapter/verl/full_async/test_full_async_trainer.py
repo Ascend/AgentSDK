@@ -20,10 +20,12 @@ See the Mulan PSL v2 for more details.
 """
 
 import os
-import sys
 import unittest
 import tempfile
 import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from contextlib import ExitStack
 from unittest.mock import patch, MagicMock, mock_open, AsyncMock
@@ -190,6 +192,42 @@ class TestFullyAsyncTrainer(unittest.TestCase):
         self.assertFalse(self.trainer.use_rm)
         self.assertFalse(self.trainer.use_critic)
         self.assertFalse(self.trainer.ref_in_actor)
+
+    def test_every_step_sync_computes_log_probs_without_unused_cpu_snapshots(self):
+        batch, result = object(), (object(), 0.5)
+        self.mock_config.extras.work_mode = "one_step_off"
+        self.trainer.local_trigger_step = 1
+        self.trainer.trigger_parameter_sync_step = 1
+        self.trainer.actor_rollout_wg = MagicMock()
+        parent = self.FullyAsyncTrainer.__mro__[1]
+        with patch.object(parent, '_compute_old_log_prob', return_value=result, create=True) as compute:
+            for _ in range(3):
+                self.assertEqual(self.trainer._compute_old_log_prob(batch), result)
+            self.assertEqual(compute.call_args_list, [unittest.mock.call(batch)] * 3)
+        self.trainer.actor_rollout_wg.save_model_to_cpu.assert_not_called()
+        self.trainer.actor_rollout_wg.restore_model_from_cpu.assert_not_called()
+        self.trainer.actor_rollout_wg.clear_cpu_model.assert_not_called()
+
+    def test_multi_step_sync_keeps_snapshot_and_restores_working_weights(self):
+        events = []
+        self.mock_config.extras.work_mode = "fully_async"
+        worker = self.trainer.actor_rollout_wg = MagicMock()
+        worker.save_model_to_cpu.side_effect = lambda step: events.append(('save', step))
+        worker.restore_model_from_cpu.side_effect = lambda step: events.append(('restore', step))
+        worker.clear_cpu_model.side_effect = lambda step: events.append(('clear', step))
+        self.trainer.trigger_parameter_sync_step = 3
+        result = (object(), 0.5)
+        def compute(batch):
+            events.append(('forward', None))
+            return result
+        parent = self.FullyAsyncTrainer.__mro__[1]
+        with patch.object(parent, '_compute_old_log_prob', side_effect=compute, create=True):
+            self.trainer.local_trigger_step = 1
+            self.assertEqual(self.trainer._compute_old_log_prob(object()), result)
+            self.trainer.local_trigger_step = 2
+            self.assertEqual(self.trainer._compute_old_log_prob(object()), result)
+        self.assertEqual(events, [('save', 1), ('forward', None), ('save', 2),
+                                  ('restore', 1), ('forward', None), ('restore', 2), ('clear', 2)])
 
     def test_init_with_hybrid_engine_true(self):
         """Test initialization raises ValueError when hybrid_engine=True."""
@@ -459,7 +497,7 @@ class TestFullyAsyncTrainer(unittest.TestCase):
 
     def _mock_fit_pipeline(self, stack):
         """Mock model operations, but exercise real loop/counter/stop logic."""
-        stack.enter_context(patch.object(self.trainer, '_load_checkpoint', create=True))
+        stack.enter_context(patch.object(self.trainer, 'load_checkpoint'))
         validate = stack.enter_context(patch.object(
             self.trainer, '_fit_validate', return_value=None, create=True))
         stack.enter_context(patch.object(self.trainer, '_fit_generate', new_callable=AsyncMock))
@@ -496,7 +534,7 @@ class TestFullyAsyncTrainer(unittest.TestCase):
                 validate.assert_not_called()
                 self.assertEqual(save.call_count, total + 1)
                 self.assertTrue(all(not call.kwargs for call in save.call_args_list[:-1]))
-                self.assertEqual(save.call_args.kwargs, {'force': True})
+                self.assertEqual(save.call_args.kwargs, {'force': True, 'final': True})
                 self.trainer.controller.finish_training.assert_called_once_with()
 
     def test_fit_does_not_update_past_restored_step_limit(self):
@@ -504,7 +542,7 @@ class TestFullyAsyncTrainer(unittest.TestCase):
         self.trainer.current_param_version = 200
         with ExitStack() as stack:
             _, actor_update, _ = self._mock_fit_pipeline(stack)
-            self.trainer._load_checkpoint.side_effect = lambda: setattr(self.trainer, 'global_steps', 201)
+            self.trainer.load_checkpoint.side_effect = lambda: setattr(self.trainer, 'global_steps', 201)
             asyncio.run(self.trainer.fit())
             actor_update.assert_not_called()
 
@@ -515,7 +553,7 @@ class TestFullyAsyncTrainer(unittest.TestCase):
             validate.side_effect = AttributeError('val_dataloader is not wired for the queue trainer')
             asyncio.run(self.trainer.fit())
             validate.assert_not_called()
-            self.assertIn({'force': True}, [call.kwargs for call in save.call_args_list])
+            self.assertEqual(save.call_args.kwargs, {'force': True, 'final': True})
             self.trainer.controller.finish_training.assert_called_once_with()
 
     def test_fit_postprocess_step(self):
@@ -958,16 +996,253 @@ class TestFullyAsyncTrainer(unittest.TestCase):
                 self.assertEqual(result, 0)
 
     def test_load_checkpoint_resume_path_relative(self):
-        """Test load_checkpoint with resume_path that is relative."""
+        """Exercise the actual parser, including a trailing slash (no int.strip)."""
         self.mock_config.trainer.resume_mode = 'resume_path'
-        self.mock_config.trainer.resume_from_path = '/tmp/ckpt/global_step_20'
+        self.mock_config.trainer.resume_from_path = 'global_step_20/'
         self.trainer.use_critic = False
+        with tempfile.TemporaryDirectory() as directory:
+            actor = Path(directory, 'global_step_20', 'actor')
+            actor.mkdir(parents=True)
+            with patch('os.getcwd', return_value=directory):
+                self.assertEqual(self.trainer.load_checkpoint(), 20)
+            self.assertEqual(self.trainer.global_steps, 21)
+            self.assertEqual(self.trainer.actor_rollout_wg.load_checkpoint.call_args.args[0], str(actor))
 
-        # Mock the problematic method to avoid the strip() bug in the original code
-        with patch.object(self.trainer, 'load_checkpoint', return_value=20) as mock_load_checkpoint:
-            result = self.trainer.load_checkpoint()
-            self.assertEqual(result, 20)
-            mock_load_checkpoint.assert_called_once()
+    def _streaming_fit_setup(self, directory, sync_interval=1):
+        """Real CPU reader/cursor; verl model workers remain explicit test doubles."""
+        from aura.data_manager.streaming_train_loader import build_streaming_dataloader
+
+        directory = Path(directory)
+        source = directory / 'input.jsonl'
+        source.write_text(''.join(json.dumps({'input_ids': [i + 1]}) + '\n' for i in range(30)))
+        loader_config = SimpleNamespace(
+            data_loader={'streaming': True, 'data_files': [str(source)],
+                         'checkpoint_dir': str(directory / 'data-state'), 'max_pending_batches': 1},
+            global_batch_size=1, num_workers=0, no_shuffle=True, seq_length=8, dataset_additional_keys=[],
+        )
+        self.mock_config.extras = SimpleNamespace(data_loader=loader_config)
+        self.mock_config.trainer.test_freq = 0
+        self.mock_config.trainer.default_local_dir = str(directory / 'models')
+        self.mock_config.trainer.save_freq = 10
+        self.trainer.trigger_parameter_sync_step = sync_interval
+        self.trainer.total_train_steps = 20
+        stream, _, _ = build_streaming_dataloader(loader_config)
+        events, observed = [], []
+
+        def acknowledge(step):
+            events.append(('ack', step))
+            stream.commit(step)
+
+        def save_cursor(step):
+            events.append(('cursor', step))
+            stream.save_checkpoint(step)
+
+        self.trainer.controller = SimpleNamespace(
+            finish_training_iteration=acknowledge, save_streaming_checkpoint=save_cursor,
+            finish_training=MagicMock(),
+        )
+        self.trainer._fit_generate = AsyncMock(side_effect=lambda: next(stream))
+        for name in ('compute_reward', 'compute_log_prob', 'compute_ref_log_prob', 'compute_critic',
+                     'compute_advantage', 'update_critic'):
+            setattr(self.trainer, '_fit_' + name, MagicMock(side_effect=lambda batch: batch))
+
+        def update_actor(batch):
+            observed.append(int(batch['prompts'][0][0]))
+            events.append(('update', self.trainer.global_steps))
+            return batch
+
+        self.trainer._fit_update_actor = MagicMock(side_effect=update_actor)
+        self.trainer._fit_update_weights = AsyncMock()
+        self.trainer._fit_validate = MagicMock()
+        for name in ('start_profile', 'stop_profile', 'dump_data', 'collect_metrics', 'torch_memory'):
+            setattr(self.trainer, '_fit_' + name, MagicMock())
+
+        def save_actor(path, remote, version, **kwargs):
+            events.append(('model', version))
+            Path(path).mkdir(parents=True, exist_ok=True)
+
+        self.trainer.actor_rollout_wg.save_checkpoint.side_effect = save_actor
+        return loader_config, stream, events, observed
+
+    def test_streaming_twenty_updates_and_independent_cursor_resume(self):
+        from aura.data_manager.streaming_train_loader import build_streaming_dataloader
+
+        with tempfile.TemporaryDirectory() as directory:
+            config, stream, events, observed = self._streaming_fit_setup(directory)
+            asyncio.run(self.trainer.fit())
+            self.assertEqual(observed, list(range(1, 21)))
+            self.assertEqual(stream.committed_step, 20)
+            for step in (10, 20):
+                self.assertLess(events.index(('update', step)), events.index(('ack', step)))
+                self.assertLess(events.index(('ack', step)), events.index(('cursor', step)))
+                self.assertLess(events.index(('cursor', step)), events.index(('model', step)))
+            stream.iterator.close()
+
+            self.mock_config.trainer.resume_mode = 'resume_path'
+            self.mock_config.trainer.resume_from_path = str(Path(directory) / 'models/global_step_20')
+            self.trainer._checkpoint_loaded = False
+            self.assertEqual(self.trainer.prepare_training(), 20)
+            resumed, _, _ = build_streaming_dataloader(config, resume_step=20)
+            self.trainer._fit_generate = AsyncMock(side_effect=lambda: next(resumed))
+            self.trainer.controller.finish_training_iteration = resumed.commit
+            self.trainer.controller.save_streaming_checkpoint = resumed.save_checkpoint
+            self.trainer.total_train_steps = 22
+            asyncio.run(self.trainer.fit())
+            self.assertEqual(observed, list(range(1, 23)))
+            self.assertEqual(resumed.committed_step, 22)
+            self.trainer.actor_rollout_wg.load_checkpoint.assert_called_once()
+            resumed.iterator.close()
+
+    def test_streaming_restored_target_does_not_fetch_another_batch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, _, observed = self._streaming_fit_setup(directory)
+            self.trainer._checkpoint_loaded = True
+            self.trainer.global_steps = 21
+            self.trainer.completed_steps = 20
+            self.trainer.current_param_version = self.trainer.last_ckpt_version = 20
+            asyncio.run(self.trainer.fit())
+            self.trainer._fit_generate.assert_not_called()
+            self.assertEqual(observed, [])
+            stream.iterator.close()
+
+    def test_streaming_final_save_off_frequency_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, events, observed = self._streaming_fit_setup(directory)
+            self.mock_config.trainer.test_freq = 4
+            self.trainer.total_train_steps = 5
+            asyncio.run(self.trainer.fit())
+            self.assertEqual(observed, list(range(1, 6)))
+            self.trainer._fit_validate.assert_not_called()
+            self.assertIn(('cursor', 5), events)
+            self.assertIn(('model', 5), events)
+            pointer = Path(directory) / 'models/latest_checkpointed_iteration.txt'
+            self.assertEqual(pointer.read_text(), '5')
+            state = json.loads((pointer.parent / 'global_step_5/streaming_trainer.json').read_text())
+            self.assertEqual(state['completed_steps'], 5)
+            stream.iterator.close()
+
+    def test_template_validation_frequency_allows_final_save_and_shutdown(self):
+        for streaming in (False, True):
+            with self.subTest(streaming=streaming), tempfile.TemporaryDirectory() as directory:
+                _, stream, events, observed = self._streaming_fit_setup(directory)
+                self.mock_config.trainer.test_freq = 1000
+                self.mock_config.trainer.save_freq = 100
+                if not streaming:
+                    self.mock_config.extras.data_loader = {"streaming": False}
+                    self.trainer._fit_generate.side_effect = [
+                        {"prompts": [[i]]} for i in range(1, 21)
+                    ]
+                asyncio.run(self.trainer.fit())
+                self.assertEqual(observed, list(range(1, 21)))
+                self.assertIn(('model', 20), events)
+                self.assertEqual(
+                    (Path(directory) / 'models/latest_checkpointed_iteration.txt').read_text(), '20',
+                )
+                self.trainer._fit_validate.assert_not_called()
+                self.trainer.controller.finish_training.assert_called_once()
+                stream.iterator.close()
+                self.trainer._checkpoint_loaded = False
+                self.trainer.current_param_version = self.trainer.last_ckpt_version = 0
+                self.trainer.global_steps = self.trainer.completed_steps = 0
+
+    def test_streaming_partial_sync_target_rejected_before_training(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, _, observed = self._streaming_fit_setup(directory, sync_interval=2)
+            with self.assertRaisesRegex(ValueError, 'multiple.*trigger_parameter_sync_step'):
+                self.trainer.set_total_train_steps(21)
+            self.assertEqual(observed, [])
+            self.assertEqual(stream.committed_step, 0)
+            stream.iterator.close()
+
+    def test_streaming_partial_sync_final_save_reports_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, _, _ = self._streaming_fit_setup(directory, sync_interval=2)
+            self.trainer.local_trigger_step = 2
+            version = self.trainer.current_param_version
+            with self.assertRaisesRegex(ValueError, 'sync boundary'):
+                asyncio.run(self.trainer._maybe_sync_final_weights())
+            self.assertEqual(self.trainer.local_trigger_step, 2)
+            self.assertEqual(self.trainer.current_param_version, version)
+            with self.assertRaisesRegex(ValueError, 'sync boundary'):
+                self.trainer._fit_save_checkpoint(force=True, final=True)
+            stream.iterator.close()
+
+    def test_trainer_validation_requires_initialized_validation_facilities(self):
+        self.mock_config.async_training.use_trainer_do_validate = True
+        self.trainer._init_resource_pools = MagicMock()
+        with self.assertRaisesRegex(NotImplementedError, 'validation dataloader.*rollout manager'):
+            self.trainer.init_workers()
+        self.trainer._init_resource_pools.assert_not_called()
+
+    def test_streaming_metadata_write_failure_never_publishes_resume_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, events, _ = self._streaming_fit_setup(directory)
+            self.trainer.total_train_steps = 1
+            with patch.dict(self.trainer._save_checkpoint.__globals__, {
+                'atomic_write_json': MagicMock(side_effect=OSError('metadata write failed')),
+            }):
+                with self.assertRaisesRegex(OSError, 'metadata write failed'):
+                    asyncio.run(self.trainer.fit())
+            self.assertIn(('model', 1), events)
+            self.assertFalse((Path(directory) / 'models/latest_checkpointed_iteration.txt').exists())
+            stream.iterator.close()
+
+    def test_failed_actor_update_never_acknowledges_or_saves_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, events, _ = self._streaming_fit_setup(directory)
+            self.trainer._fit_update_actor.side_effect = RuntimeError('worker failed')
+            with self.assertRaisesRegex(RuntimeError, 'worker failed'):
+                asyncio.run(self.trainer.fit())
+            self.assertEqual(stream.committed_step, 0)
+            self.assertEqual(events, [])
+            self.assertFalse((Path(directory) / 'data-state').exists())
+            stream.iterator.close()
+
+    def test_streaming_policy_version_maps_to_actual_source_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, events, observed = self._streaming_fit_setup(directory, sync_interval=2)
+            self.mock_config.trainer.save_freq = 3
+            self.trainer.total_train_steps = 6
+            asyncio.run(self.trainer.fit())
+            self.assertEqual(observed, list(range(1, 7)))
+            self.assertIn(('cursor', 6), events)
+            self.assertIn(('model', 3), events)
+            state = json.loads((Path(directory) / 'models/global_step_3/streaming_trainer.json').read_text())
+            self.assertEqual(state['completed_steps'], 6)
+            self.mock_config.trainer.resume_mode = 'resume_path'
+            self.mock_config.trainer.resume_from_path = str(Path(directory) / 'models/global_step_3')
+            self.trainer._checkpoint_loaded = False
+            self.assertEqual(self.trainer.prepare_training(), 6)
+            self.trainer.trigger_parameter_sync_step = 1
+            self.trainer._checkpoint_loaded = False
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                self.trainer.prepare_training()
+            stream.iterator.close()
+
+    def test_failed_model_checkpoint_never_publishes_a_resume_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, events, _ = self._streaming_fit_setup(directory)
+            self.trainer.total_train_steps = 1
+            self.mock_config.trainer.save_freq = 1
+            self.trainer.actor_rollout_wg.save_checkpoint.side_effect = OSError('model save failed')
+            with self.assertRaisesRegex(OSError, 'model save failed'):
+                asyncio.run(self.trainer.fit())
+            self.assertIn(('cursor', 1), events)
+            self.assertTrue((Path(directory) / 'data-state/step_1.pt').is_file())
+            self.assertFalse((Path(directory) / 'models/latest_checkpointed_iteration.txt').exists())
+            self.assertFalse((Path(directory) / 'models/global_step_1/streaming_trainer.json').exists())
+            stream.iterator.close()
+
+    def test_streaming_resume_rejects_a_model_without_matching_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, stream, _, _ = self._streaming_fit_setup(directory)
+            self.mock_config.trainer.resume_mode = 'resume_path'
+            self.mock_config.trainer.resume_from_path = str(Path(directory) / 'models/global_step_1')
+            with self.assertRaises(FileNotFoundError):
+                self.trainer.prepare_training()
+            self.trainer.actor_rollout_wg.load_checkpoint.assert_not_called()
+            self.assertFalse(self.trainer._checkpoint_loaded)
+            stream.iterator.close()
 
 
 class TestFullyAsyncTrainerRefactoredHelpers(unittest.TestCase):
@@ -1347,18 +1622,22 @@ class TestFullyAsyncTrainerRefactoredHelpers(unittest.TestCase):
 
     # ---------------- _maybe_sync_final_weights ----------------
 
-    def test_maybe_sync_final_weights_skips_when_already_synced(self):
-        # The last fit_step already published current_param_version -> skip.
-        self.mock_config.trainer.test_freq = 10
-        self.trainer.current_param_version = 20
-        self.trainer.last_synced_param_version = 20
-        self.trainer.local_trigger_step = 1
-        self.trainer.controller = MagicMock()
-
-        import asyncio
+    def test_maybe_sync_final_weights_can_sync_with_validation_disabled(self):
+        self.mock_config.trainer.test_freq = 0
+        self.trainer.current_param_version = 5
+        self.trainer.last_synced_param_version = 4
+        self.trainer._fit_update_weights = AsyncMock()
         asyncio.run(self.trainer._maybe_sync_final_weights())
+        self.trainer._fit_update_weights.assert_awaited_once()
 
-        self.trainer.controller.update_rollout_weights.assert_not_called()
+    def test_maybe_sync_final_weights_skips_duplicate_export(self):
+        self.mock_config.trainer.test_freq = 10
+        self.trainer.current_param_version = 21
+        self.trainer.last_synced_param_version = 21
+        self.trainer.local_trigger_step = 1
+        self.trainer._fit_update_weights = AsyncMock()
+        asyncio.run(self.trainer._maybe_sync_final_weights())
+        self.trainer._fit_update_weights.assert_not_awaited()
 
     def test_maybe_sync_final_weights_triggers_when_version_not_synced(self):
         # test_freq does not divide the version, but dedupe is based on the last
@@ -1374,14 +1653,11 @@ class TestFullyAsyncTrainerRefactoredHelpers(unittest.TestCase):
         self.trainer.controller.update_rollout_weights.assert_called_once_with(25)
         assert self.trainer.last_synced_param_version == 25
 
-    def test_maybe_sync_final_weights_skips_update_when_local_trigger_not_one(self):
-        # ``_maybe_sync_final_weights`` enters the else branch when
-        # ``local_trigger_step > 1``, but ``_fit_update_weights`` short-circuits
-        # on ``local_trigger_step != 1`` so ``update_rollout_weights`` is NOT called.
+    def test_maybe_sync_final_weights_publishes_partial_cycle_as_new_version(self):
         self.mock_config.trainer.test_freq = 10
         self.trainer.current_param_version = 20
         self.trainer.last_synced_param_version = 19
-        self.trainer.local_trigger_step = 3  # > 1 -> _fit_update_weights returns early
+        self.trainer.local_trigger_step = 3
         self.trainer.controller = MagicMock()
         self.trainer.timing_raw = {'timing_s/param_sync': 0.0}
         self.trainer.timing_s = {'param_sync': 0.0}
