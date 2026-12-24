@@ -67,9 +67,11 @@ class TestRolloutMain(unittest.TestCase):
                            'aura.trainer.rollout.rollout_executor', 'aura.trainer.rollout.rollout_worker',
                            'aura.trainer.rollout.fully_async_rollout_executor',
                            'aura.base.log.loggers', 'aura.base.utils.pad_process',
-                           'aura.base.exceptions.exceptions']:
+                           'aura.base.exceptions.exceptions',
+                           'aura.trainer.rollout.rollout_service']:
             if module_name in sys.modules:
                 self.original_modules[module_name] = sys.modules[module_name]
+        self.addCleanup(self._restore_modules)
 
         # Mock sentence_transformers, mindspeed_rl, verl and ray to avoid import errors
         self.mock_sentence_transformers = mock.MagicMock()
@@ -102,7 +104,9 @@ class TestRolloutMain(unittest.TestCase):
         self.mock_ray.get = mock.Mock()
 
         # Mock ray.remote
-        self.mock_ray.remote = lambda x: x
+        self.mock_ray.remote = lambda target=None, **options: (
+            target if target is not None else lambda function: function
+        )
 
         # Replace modules
         sys.modules['sentence_transformers'] = self.mock_sentence_transformers
@@ -147,10 +151,11 @@ class TestRolloutMain(unittest.TestCase):
 
         # Import test object
         global start_rollout
+        sys.modules.pop('aura.trainer.rollout.rollout_service', None)
         rollout_service_mod = importlib.import_module('aura.trainer.rollout.rollout_service')
         start_rollout = rollout_service_mod.start_rollout
 
-    def tearDown(self):
+    def _restore_modules(self):
         """Clean up test environment"""
         # Restore original modules
         for module_name, module in self.original_modules.items():

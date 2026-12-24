@@ -26,6 +26,36 @@ import torch
 
 
 class TestRolloutWorkerUtils(unittest.TestCase):
+    def test_cleanup_does_not_initialize_an_unused_npu(self):
+        from aura.trainer.rollout.rollout_worker import _synchronize_and_collect
+
+        npu = MagicMock()
+        npu.is_initialized.return_value = False
+        with patch.object(torch, "npu", npu, create=True), patch.object(_synchronize_and_collect.__globals__["gc"], "collect") as collect:
+            _synchronize_and_collect()
+        collect.assert_called_once_with()
+        npu.empty_cache.assert_not_called()
+        npu.synchronize.assert_not_called()
+
+    def test_cleanup_preserves_initialized_npu_cleanup_order(self):
+        from aura.trainer.rollout.rollout_worker import _synchronize_and_collect
+
+        npu = MagicMock()
+        npu.is_initialized.return_value = True
+        calls = []
+        npu.empty_cache.side_effect = lambda: calls.append("empty")
+        npu.synchronize.side_effect = lambda: calls.append("synchronize")
+        with patch.object(torch, "npu", npu, create=True), patch.object(_synchronize_and_collect.__globals__["gc"], "collect", side_effect=lambda: calls.append("collect")):
+            _synchronize_and_collect()
+        self.assertEqual(calls, ["empty", "collect", "synchronize"])
+
+    def test_cleanup_supports_a_cpu_only_torch_installation(self):
+        from aura.trainer.rollout.rollout_worker import _synchronize_and_collect
+
+        with patch.object(torch, "npu", None, create=True), patch.object(_synchronize_and_collect.__globals__["gc"], "collect") as collect:
+            _synchronize_and_collect()
+        collect.assert_called_once_with()
+
     def setUp(self):
         """Set up test environment"""
         self.original_modules = {}
@@ -58,7 +88,9 @@ class TestRolloutWorkerUtils(unittest.TestCase):
                 self.args = args
                 self.kwargs = kwargs
 
-            def __call__(self, cls_or_func):
+            def __call__(self, cls_or_func=None, **options):
+                if cls_or_func is None:
+                    return type(self)(**options)
                 if isinstance(cls_or_func, type):
                     class WrappedClass(cls_or_func):
                         pass
@@ -71,6 +103,7 @@ class TestRolloutWorkerUtils(unittest.TestCase):
                     return cls_or_func
 
         self.mock_ray.remote = MockRayRemote()
+        self.mock_ray.method = lambda **kwargs: (lambda method: method)
         self.mock_ray.get = mock.MagicMock(return_value=0)
 
         # Replace modules with mocks to avoid import errors
@@ -741,11 +774,9 @@ class TestRolloutWorker(TestRolloutWorkerUtils):
 
         # Mock torch.npu.empty_cache to avoid AttributeError on CPU-only PyTorch
         import torch
-        if not hasattr(torch, 'npu'):
-            torch.npu = MagicMock()
-
-        # Call the method
-        asyncio.run(self.rollout_worker.update_model_weights(actual_batch_num=1))
+        with patch.object(torch, 'npu', MagicMock(), create=True):
+            # CPU unit tests must never initialize a real installed NPU backend.
+            asyncio.run(self.rollout_worker.update_model_weights(actual_batch_num=1))
 
         # Verify results
         self.rollout_worker._wait_available_version.assert_called_once_with(wait_timeout=10)
@@ -765,11 +796,9 @@ class TestRolloutWorker(TestRolloutWorkerUtils):
 
         # Mock torch.npu.empty_cache to avoid AttributeError on CPU-only PyTorch
         import torch
-        if not hasattr(torch, 'npu'):
-            torch.npu = MagicMock()
-
-        # Call the method
-        asyncio.run(self.rollout_worker.update_model_weights(actual_batch_num=1))
+        with patch.object(torch, 'npu', MagicMock(), create=True):
+            # CPU unit tests must never initialize a real installed NPU backend.
+            asyncio.run(self.rollout_worker.update_model_weights(actual_batch_num=1))
 
         # Verify results
         # In on_policy mode, _wait_available_version is not called
@@ -883,6 +912,7 @@ class TestRolloutWorker(TestRolloutWorkerUtils):
 
     def test_multi_batches_final_handle_empty_trajectories(self):
         """Test multi_batches_final_handle method with empty trajectories"""
+        self.rollout_worker.use_stepwise_advantage = True
         traj_groups = {"1": []}
         all_prompt_ids = {1}
         concurrency = 8
@@ -1472,6 +1502,7 @@ class TestRolloutWorker(TestRolloutWorkerUtils):
 
     def test_trajectories_collect_done_more_than_expected(self):
         """Test trajectories_collect_done method with more trajectories than expected"""
+        self.rollout_worker.use_stepwise_advantage = True
         trajectories = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         concurrency = 8
         done_batch_count = 1

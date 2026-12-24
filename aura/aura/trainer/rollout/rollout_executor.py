@@ -45,6 +45,16 @@ class OneStepOffRolloutExecutor:
         ray.get(self.rollout_worker.init_weight_manager.remote(self.controller.get_weight_manager()))
 
     def get_batch_dict(self, batch):
+        # Native Parquet and current indexed loaders supply unexpanded prompts.
+        # Grouped streams and legacy pre-expanded inputs only carry input_ids.
+        if self.data_optimized and "prompts" not in batch and all(
+            key in batch for key in ("input_ids", "prompt_id", "mini_batch_id")
+        ):
+            from aura.data_manager.streaming_train_loader import prepare_streaming_rollout_batch
+            batch_dict, indexes, _ = prepare_streaming_rollout_batch(
+                batch, self.dataset_additional_keys, self.padding_dict_to_tensor_dict,
+            )
+            return batch_dict, indexes
         if self.data_optimized:
             from aura.trainer.rollout.rollout_dataset import optimized_preprocess_input
             from aura.trainer.rollout.rollout_dataset import optimized_put_prompt_experience
@@ -107,7 +117,14 @@ class OneStepOffRolloutExecutor:
             # Put the data into data_manager
             batch_dict, indexes = self.get_batch_dict(batch)
             logger.info("finish putting prompts experience...")
-            ray.get(self.rollout_worker.data_manager_put_experience.remote(batch_dict=batch_dict, index=indexes))
+            if "_streaming_meta" in batch:
+                from aura.data_manager.streaming_train_loader import expand_streaming_metadata
+                metadata = expand_streaming_metadata(batch, indexes, self.n_samples_per_prompt, self.data_optimized)
+                ray.get(self.rollout_worker.data_manager_put_experience.remote(
+                    batch_dict=batch_dict, index=indexes, streaming_metadata=metadata,
+                ))
+            else:
+                ray.get(self.rollout_worker.data_manager_put_experience.remote(batch_dict=batch_dict, index=indexes))
 
             # Extract data from data_manager for inference
             logger.info(f'rollout_worker start, actual_batch_num={actual_batch_num}, tasks={len(indexes)} ...')
