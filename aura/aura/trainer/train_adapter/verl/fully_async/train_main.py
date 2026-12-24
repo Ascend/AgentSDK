@@ -25,6 +25,8 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from verl.trainer.main_ppo import run_ppo
 
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
+from aura.data_manager.streaming_config import option, streaming_enabled
 from aura.trainer.train_adapter.verl.full_async.train_main import FullyAsyncTaskRunner
 
 logger = Loggers(__name__).get_logger()
@@ -32,11 +34,13 @@ logger = Loggers(__name__).get_logger()
 
 @ray.remote
 def start_train(work_mode, train_config, rollout_config, agent_service, infer_service):
-    """Launch fully-async training: create the SampleQueue, start the rollout,
-    then run PPO with ``FullyAsyncTaskRunner``."""
+    """Create the SampleQueue, start rollout, then run PPO in fully-async mode."""
     if work_mode != "fully_async":
         raise ValueError("The fully_async entry requires fully_async work_mode")
     train_config = _prepare_fully_async_config(train_config, rollout_config)
+    loader = option(option(train_config, "extras", {}), "data_loader", {})
+    if streaming_enabled(loader):
+        raise ValueError("Streaming checkpoint/ack is supported for one_step_off and hybrid, not fully_async")
 
     from omegaconf import OmegaConf
     OmegaConf.update(train_config, "extras.work_mode", work_mode, force_add=True)
@@ -67,7 +71,7 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
 
     _launch_rollout_monitor(ref)
 
-    logger.info(f"fully_async mode, {train_config=}, {work_mode=}")
+    logger.info(f"fully_async mode, train_config={redact_config(train_config)}, work_mode={work_mode}")
 
     from time import time
 

@@ -27,6 +27,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
+from omegaconf import OmegaConf
+
 # Ensure aura package is importable when tests run from repo root
 AURA_SRC = str(Path(__file__).resolve().parents[6])
 if AURA_SRC not in sys.path:
@@ -236,8 +238,6 @@ class TestLaunchRolloutMonitor(unittest.TestCase):
         def fake_exit(code):
             captured["code"] = code
             exit_called.set()
-            # Raise to actually stop the thread
-            raise SystemExit(code)
 
         with patch.object(mock_ray, "get", side_effect=fake_get), \
              patch("os._exit", side_effect=fake_exit):
@@ -254,14 +254,37 @@ class TestStartTrainIntegration(unittest.TestCase):
         # references like ``run_ppo`` still point to the same mock instance).
         mock_verl.reset_mock()
         mock_ray.reset_mock()
+        # Config preflight is covered by the startup validation tests.
+        prepare = patch.object(module_under_test, "_prepare_fully_async_config", side_effect=lambda train, _: train)
+        prepare.start()
+        self.addCleanup(prepare.stop)
 
     def _build_full_call_args(self, train_config=None, rollout_config=None):
-        train_config = train_config or _make_train_config()
+        if train_config is None:
+            train_config = OmegaConf.create({
+                "extras": {"data_loader": {"data_optimized": False}},
+                "async_training": {"staleness_threshold": 0.5, "trigger_parameter_sync_step": 2, "require_batches": 4},
+                "actor_rollout_ref": {"actor": {"ppo_mini_batch_size": 8}},
+            })
         rollout_config = rollout_config if rollout_config is not None else {}
-        return ("local", train_config, rollout_config, MagicMock(), MagicMock())
+        return ("fully_async", train_config, rollout_config, MagicMock(), MagicMock())
+
+    def test_streaming_rejected_before_queue_or_rollout_side_effects(self):
+        cfg = OmegaConf.create({"extras": {"data_loader": {"streaming": True}}})
+        mock_rollout_module = MagicMock()
+        mock_sq_module = MagicMock()
+        with patch.dict("sys.modules", {
+            "aura.trainer.rollout.rollout_service": mock_rollout_module,
+            "aura.controllers.rollout_controller.sample_queue": mock_sq_module,
+        }):
+            with self.assertRaisesRegex(ValueError, "one_step_off and hybrid"):
+                start_train.__wrapped__(*self._build_full_call_args(train_config=cfg))
+        mock_sq_module.create_sample_queue.assert_not_called()
+        mock_rollout_module.start_fully_async_rollout.options.assert_not_called()
+        mock_verl.trainer.main_ppo.run_ppo.assert_not_called()
 
     def test_raises_when_async_training_missing(self):
-        cfg = SimpleNamespace(extras=SimpleNamespace(data_loader={"data_optimized": False}))
+        cfg = OmegaConf.create({"extras": {"data_loader": {"data_optimized": False}}})
         args = self._build_full_call_args(train_config=cfg)
         # Mock the rollout/sample_queue modules in sys.modules so start_train's
         # ``from ... import ...`` does not trigger real torch import.

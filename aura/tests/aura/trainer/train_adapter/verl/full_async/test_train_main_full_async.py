@@ -23,8 +23,11 @@ import unittest
 import threading
 import torch  # Keep PyTorch extension modules outside temporary sys.modules patches.
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch, MagicMock
+from functools import wraps
+
+from omegaconf import OmegaConf
 
 # Ensure aura package is importable when tests run from repo root
 AURA_SRC = str(Path(__file__).resolve().parents[6])
@@ -50,7 +53,18 @@ mock_ray.util = mock_ray_util
 mock_ray.util.scheduling_strategies = mock_ray_util_scheduling_strategies
 
 # Create mock for ray.remote decorator
-mock_ray.remote = MagicMock(side_effect=lambda *args, **kwargs: lambda cls: cls)  # Directly return the original class without remote processing
+def _identity_remote(*args, **kwargs):
+    def decorate(value):
+        if isinstance(value, type):
+            return value
+        @wraps(value)
+        def wrapped(*call_args, **call_kwargs):
+            return value(*call_args, **call_kwargs)
+        return wrapped
+    return decorate(args[0]) if args else decorate
+
+
+mock_ray.remote = MagicMock(side_effect=_identity_remote)
 
 # Set necessary mock values
 mock_verl.utils = MagicMock()
@@ -129,6 +143,8 @@ with patch.dict('sys.modules', {
 
     FullyAsyncTaskRunner = train_main_module.FullyAsyncTaskRunner
     start_train = train_main_module.start_train
+    start_train_controller = train_main_module.start_train_controller
+    from aura.trainer.train_adapter.verl.full_async.controller_data import optimized_controller_dataloader
 
 
 def test_validation_metadata_reaches_runner_stage_and_is_removed():
@@ -157,16 +173,18 @@ def test_validation_metadata_reaches_runner_stage_and_is_removed():
 
 class TestFullyAsyncTaskRunner(unittest.TestCase):
     def setUp(self):
-        # _create_trainer probes an optional named Ray queue. Isolate that
-        # collaborator so this unit test cannot connect to a live Ray cluster.
+        # Only fully_async may look up a named queue. Never connect to a live cluster.
         sample_queue = ModuleType('aura.controllers.rollout_controller.sample_queue')
-        self.queue_lookup = MagicMock(side_effect=ValueError('No optional sample queue'))
+        self.queue_lookup = MagicMock()
         sample_queue.get_sample_queue = self.queue_lookup
-        queue_patcher = patch.dict(sys.modules, {
+        backend_patch = patch.dict(sys.modules, {
             'aura.controllers.rollout_controller.sample_queue': sample_queue,
+            'verl.experimental.separation.utils': mock_verl.experimental.separation.utils,
+            'verl.trainer.ppo.utils': mock_verl.trainer.ppo.utils,
+            'verl.utils': mock_verl.utils,
         })
-        queue_patcher.start()
-        self.addCleanup(queue_patcher.stop)
+        backend_patch.start()
+        self.addCleanup(backend_patch.stop)
 
         # Create test instance
         self.task_runner = FullyAsyncTaskRunner()
@@ -179,7 +197,11 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
         self.mock_config.data = {'trust_remote_code': False}
         self.mock_config.actor_rollout_ref.actor.strategy = 'fsdp'
         self.mock_config.total_train_steps = 1000
+        self.mock_config.async_training.trigger_parameter_sync_step = 2
         self.mock_config.extras = MagicMock()
+        self.mock_config.extras.get.side_effect = lambda key, default=None: default
+        self.mock_config.extras.work_mode = 'one_step_off'
+        self.mock_config.extras.data_optimized = False
         self.mock_config.extras.global_batch_size = 32
         self.mock_config.extras.n_samples_per_prompt = 4
         self.mock_config.extras.validate_num_samples = 100
@@ -190,7 +212,7 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
         self.mock_config.extras.data_loader = MagicMock()
         self.mock_config.extras.data_loader.global_batch_size = 32
         self.mock_config.extras.data_loader.train_iters = 1000
-        self.mock_config.extras.data_loader.get.side_effect = lambda key, default=None: False if key == "data_optimized" else default
+        self.mock_config.extras.data_loader.data_optimized = False
         self.mock_config.extras.weight_save_dir = '/tmp/test_weights'
         self.mock_config.extras.delta = 0.1
         self.mock_config.extras.consumed_train_samples = 0
@@ -287,7 +309,7 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
             trainer_actor.set_total_train_steps.remote.assert_called_once_with(1000)
             trainer_actor.set_data_manager.remote.assert_called_once_with(mock_data_manager_instance)
             trainer_actor.set_controller.remote.assert_called_once_with(mock_train_controller_instance)
-            self.queue_lookup.assert_called_once_with()
+            self.queue_lookup.assert_not_called()
             trainer_actor.set_sample_queue.remote.assert_not_called()
 
             # Verify creation of ParameterSynchronizer
@@ -301,11 +323,39 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
             self.assertIs(factory.keywords["data_config"], self.mock_config.data)
             self.assertIs(factory.keywords["tokenizer"], self.mock_tokenizer)
             self.assertIs(factory.keywords["processor"], self.mock_processor)
+            self.assertNotIn("inference_export_options", controller_kwargs)
 
             # Verify creation and initialization of DataManager
             mock_data_manager.DataManager.assert_called_once_with(train_backend="verl", service_mode="train")
             mock_data_manager_instance.sync_init_data_manager.assert_called_once_with(mock_train_controller_instance)
             mock_data_manager_instance.set_pad_token_id_from_tokenizer.assert_called_once_with(self.mock_tokenizer)
+
+    def test_fully_async_requires_the_named_queue(self):
+        self.mock_config.extras.work_mode = "fully_async"
+        trainer = MagicMock()
+        self.task_runner._inject_sample_queue(trainer, self.mock_config)
+        self.queue_lookup.assert_called_once_with()
+        trainer.set_sample_queue.remote.assert_called_once_with(self.queue_lookup.return_value)
+
+    def test_start_train_controller_forwards_fsdp_export_config(self):
+        self.mock_config.extras.data_loader = SimpleNamespace(
+            global_batch_size=32, train_iters=1000, data_loader={"streaming": True},
+        )
+        self.mock_config.extras.data_optimized = True
+        extras = {"inference_export_dtype": "bfloat16", "inference_export_omit_tied_embedding": True}
+        self.mock_config.extras.get.side_effect = extras.get
+        with patch.dict(sys.modules, {
+            "aura.controllers.train_controller.train_controller": mock_train_controller,
+        }):
+            start_train_controller(object(), self.mock_config, resume_iteration=12)
+        kwargs = mock_train_controller.TrainController.call_args.kwargs
+        self.assertEqual(kwargs["resume_iteration"], 12)
+        self.assertTrue(kwargs["data_optimized"])
+        self.assertIs(kwargs["initialize_rollout_dataloader"], optimized_controller_dataloader)
+        self.assertEqual(
+            kwargs["inference_export_options"],
+            {"inference_dtype": "bfloat16", "omit_tied_embedding": True},
+        )
 
     def test_validation_failure_stops_before_tokenizer_and_workers(self):
         mock_verl.utils.hf_tokenizer.reset_mock()
@@ -349,6 +399,36 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
 
             # Verify correct worker class is used (just need to check that ray.remote was called)
             mock_ray.remote.assert_called()
+
+    def test_streaming_restores_before_controller_prefetch(self):
+        module_globals = FullyAsyncTaskRunner._initialize_components.__globals__
+
+        self.mock_config.extras.data_loader = SimpleNamespace(
+            global_batch_size=32, train_iters=1000, data_loader={"streaming": True},
+        )
+        trainer, controller = MagicMock(), MagicMock()
+        events = []
+        trainer.prepare_training.remote.side_effect = lambda: events.append('restore') or 12
+        controller.pre_initialize.side_effect = lambda: events.append('dispatch')
+        controller.initialize_rollout.side_effect = lambda **kwargs: events.append('prefetch')
+
+        def create_trainer(config):
+            self.task_runner.components['trainer'] = trainer
+
+        create_controller = MagicMock(return_value=controller)
+        with patch.object(self.task_runner, '_create_trainer', side_effect=create_trainer), \
+             patch.dict(module_globals, {'start_train_controller': create_controller}), \
+             patch.object(module_globals['ray'], 'get', side_effect=lambda value: value), \
+             patch.dict('sys.modules', {
+                 'aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers': mock_fsdp_workers,
+                 'aura.data_manager.data_manager': mock_data_manager,
+             }):
+            self.task_runner._initialize_components(self.mock_config)
+        self.assertEqual(events, ['restore', 'dispatch', 'prefetch'])
+        self.assertEqual(create_controller.call_args.kwargs, {
+            'resume_iteration': 12, 'tokenizer': self.mock_tokenizer, 'processor': self.mock_processor,
+        })
+        controller.initialize_rollout.assert_called_once_with(resume_parameter_version=6)
 
     def test_initialize_components_unsupported_strategy(self):
         # Set unsupported strategy
@@ -418,42 +498,57 @@ class TestFullyAsyncTaskRunner(unittest.TestCase):
 
 class TestStartTrain(unittest.TestCase):
     def test_start_train_logic(self):
-        # Test core logic of start_train function instead of directly calling the decorated function
-        mock_config = MagicMock()
-        mock_config.async_training = MagicMock()
+        config = OmegaConf.create({
+            "async_training": {}, "trainer": {"resume_mode": "disable"},
+            "extras": {"data_loader": {"data_optimized": True}},
+        })
+        rollout_config = {}
+        rollout = MagicMock()
+        run_ppo_mock = MagicMock()
+        with patch.dict(sys.modules, {
+            'aura.trainer.rollout.rollout_service': rollout,
+            'verl.trainer.main_ppo': SimpleNamespace(run_ppo=run_ppo_mock),
+        }), patch.dict(start_train.__wrapped__.__globals__, {
+            'OmegaConf': OmegaConf,
+        }), patch('threading.Thread') as thread:
+            start_train.__wrapped__('one_step_off', config, rollout_config, MagicMock(), MagicMock())
+        self.assertTrue(rollout_config['data_optimized'])
+        rollout.start_rollout.options.return_value.remote.assert_called_once()
+        thread.return_value.start.assert_called_once()
+        run_ppo_mock.assert_called_once_with(config, task_runner_class=FullyAsyncTaskRunner)
 
-        # Mock verl.trainer.main_ppo.run_ppo
-        with patch.dict('sys.modules', {
-            'verl': mock_verl,
-            'verl.trainer.main_ppo': mock_verl.trainer.main_ppo
-        }):
-            mock_verl.trainer.main_ppo.run_ppo = MagicMock()
+    def test_streaming_data_mode_mismatch_stops_before_rollout(self):
+        config = OmegaConf.create({
+            "async_training": {}, "extras": {"data_loader": {"streaming": True}, "data_optimized": True},
+        })
+        rollout = MagicMock()
+        with patch.dict(sys.modules, {
+            'aura.trainer.rollout.rollout_service': rollout,
+            'verl.trainer.main_ppo': mock_verl.trainer.main_ppo,
+        }), patch.dict(start_train.__wrapped__.__globals__, {'OmegaConf': OmegaConf}):
+            with self.assertRaisesRegex(ValueError, "must match"):
+                start_train.__wrapped__("one_step_off", config, {"data_optimized": False}, "agent", "infer")
+        rollout.start_rollout.options.assert_not_called()
 
-            # Get the wrapped function
-            if hasattr(start_train, '__wrapped__'):
-                start_train_func = start_train.__wrapped__
-
-                # Call the function
-                start_train_func('local', mock_config)
-
-                # Verify verl.trainer.main_ppo.run_ppo is called
-                mock_verl.trainer.main_ppo.run_ppo.assert_called_once_with(
-                    mock_config,
-                    task_runner_class=FullyAsyncTaskRunner
-                )
+    def test_replay_and_streaming_cursors_cannot_share_dispatch(self):
+        config = OmegaConf.create({
+            "async_training": {}, "extras": {"data_loader": {"streaming": True}},
+            "replay": {"replay_ratio": 0.5},
+        })
+        with patch.dict(start_train.__wrapped__.__globals__, {"OmegaConf": OmegaConf}):
+            with self.assertRaisesRegex(ValueError, "one source batch per update"):
+                start_train.__wrapped__("one_step_off", config, {}, "agent", "infer")
 
     def test_start_train_missing_async_config_logic(self):
-        # Test case with missing async_training configuration
-        mock_config = MagicMock()
-        mock_config.async_training = None
-
-        # Get the wrapped function
-        if hasattr(start_train, '__wrapped__'):
-            start_train_func = start_train.__wrapped__
-
-            # Verify exception
-            with self.assertRaises(RuntimeError):
-                start_train_func('local', mock_config)
+        rollout = MagicMock()
+        with patch.dict(sys.modules, {
+            'aura.trainer.rollout.rollout_service': rollout,
+        }), patch('threading.Thread') as thread:
+            for config in (SimpleNamespace(), SimpleNamespace(async_training=None)):
+                with self.assertRaisesRegex(RuntimeError, 'async_training'):
+                    start_train.__wrapped__('one_step_off', config, {}, MagicMock(), MagicMock())
+        rollout.start_rollout.options.assert_not_called()
+        thread.assert_not_called()
 
 
 class TestFullyAsyncTaskRunnerHelpers(unittest.TestCase):
@@ -463,6 +558,8 @@ class TestFullyAsyncTaskRunnerHelpers(unittest.TestCase):
         # Reset module-level mocks (including side_effect/return_value) to avoid
         # cross-test state pollution. Each test re-sets the behavior it needs.
         mock_ray.reset_mock(side_effect=True, return_value=True)
+        for method in ('get', 'wait', 'cancel'):
+            getattr(mock_ray, method).reset_mock(side_effect=True, return_value=True)
         mock_fully_async_trainer.reset_mock(side_effect=True, return_value=True)
         self.task_runner = FullyAsyncTaskRunner()
 
