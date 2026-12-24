@@ -32,6 +32,7 @@ from sentence_transformers import SentenceTransformer, util
 from vertexai.generative_models import GenerationConfig, GenerativeModel, HarmBlockThreshold, HarmCategory
 
 from aura.base.log.loggers import Loggers
+from aura.base.utils import singleton
 from aura.base.utils.globals import GCP_LOCATION, GCP_PROJECT_ID, GEMINI_MODEL, OAI_RM_MODEL
 
 logger = Loggers(__name__).get_logger()
@@ -301,14 +302,3 @@ def get_cluster_info():
     ip_list = [None] * world_size
     dist.all_gather_object(ip_list, ip_address)
     return ip_list
-
-
-def singleton(cls):
-    instances = {}
-
-    def get_instance(*args, **kwargs):
-        if cls not in instances:
-            instances[cls] = cls(*args, **kwargs)
-        return instances[cls]
-
-    return get_instance
