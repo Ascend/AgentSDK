@@ -49,11 +49,14 @@ from verl.utils.metric import reduce_metrics
 from verl.utils.rollout_skip import RolloutSkip
 
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
+from aura.data_manager.streaming_dataset import StreamingBatchLoader
+from aura.data_manager.streaming_verl import StreamingTrainerMixin
 
 logger = Loggers(__name__).get_logger()
 
 
-class HybridTrainer(RayPPOTrainer):
+class HybridTrainer(StreamingTrainerMixin, RayPPOTrainer):
     """PPO trainer extended with hybrid agent-loop rollout and precision-aware batch handling."""
 
     def fit(self) -> None:
@@ -63,15 +66,13 @@ class HybridTrainer(RayPPOTrainer):
         to construct the PPO dataflow.
         The light-weight advantage computation is done on the driver process.
         """
-        from omegaconf import OmegaConf
-
         from verl.utils.tracking import Tracking
 
         tracker = Tracking(
             project_name=self.config.trainer.project_name,
             experiment_name=self.config.trainer.experiment_name,
             default_backend=self.config.trainer.logger,
-            config=OmegaConf.to_container(self.config, resolve=True),
+            config=redact_config(self.config),
         )
 
         self.global_steps = 0
@@ -79,8 +80,12 @@ class HybridTrainer(RayPPOTrainer):
         # load checkpoint and update weights before doing anything
         self._load_checkpoint()
         self.checkpoint_manager.update_weights(self.global_steps)
+        if isinstance(self.train_dataloader, StreamingBatchLoader) and self.global_steps >= self.total_training_steps:
+            logger.info("Streaming training target is already reached by the restored checkpoint")
+            return
 
-        current_epoch = self.global_steps // len(self.train_dataloader)
+        current_epoch = (self.train_dataset.source.epoch if isinstance(self.train_dataloader, StreamingBatchLoader)
+                         else self.global_steps // len(self.train_dataloader))
 
         # perform validation before training
         # currently, we only support validation using the reward_function.
@@ -114,6 +119,8 @@ class HybridTrainer(RayPPOTrainer):
         next_step_profile = False
 
         for epoch in range(current_epoch, self.config.trainer.total_epochs):
+            if isinstance(self.train_dataloader, StreamingBatchLoader):
+                self.train_dataset.set_epoch(epoch)
             for batch_dict in self.train_dataloader:
                 if hasattr(self.actor_rollout_wg, "async_calls_finalize_fn_exec"):
                     self.actor_rollout_wg.async_calls_finalize_fn_exec(blocking=False)
@@ -186,8 +193,10 @@ class HybridTrainer(RayPPOTrainer):
 
                             del rm_scores, gen_baseline_batch, gen_baseline_output
 
-                    # Override batch with rollout output for precision alignment
-                    batch = gen_batch_output
+                    # Keep prompt metadata (including uid) when the rollout manager
+                    # returns generated tensors without the original non-tensor fields.
+                    batch = batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
+                    batch = batch.union(gen_batch_output)
 
                     if "response_mask" not in batch.batch.keys():
                         batch.batch["response_mask"] = compute_response_mask(batch)
@@ -453,3 +462,10 @@ class HybridTrainer(RayPPOTrainer):
                 if hasattr(self.train_dataset, "on_batch_end"):
                     # The dataset may be changed after each training batch
                     self.train_dataset.on_batch_end(batch=batch)
+
+        if isinstance(self.train_dataloader, StreamingBatchLoader):
+            progress_bar.close()
+            raise RuntimeError(
+                f"Streaming input/epochs exhausted after {self.global_steps - 1} steps; "
+                f"requested {self.total_training_steps}. Increase input data/epochs or correct the length estimate."
+            )

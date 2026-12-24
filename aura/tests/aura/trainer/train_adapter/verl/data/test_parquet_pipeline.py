@@ -92,6 +92,15 @@ class FormatResolutionTests(unittest.TestCase):
         with self.assertRaises(DatasetInputError):
             validate_hybrid_source(cfg)
 
+    def test_streaming_hybrid_only_delegates_training_files_to_streaming_reader(self):
+        cfg = SimpleNamespace(data={"train_files": ["s3://bucket/train.jsonl"]})
+        with self.assertRaises(DatasetInputError):
+            validate_hybrid_source(cfg)
+        validate_hybrid_source(cfg, streaming=True)
+        cfg.data["val_files"] = ["s3://bucket/validation.jsonl"]
+        with self.assertRaises(DatasetInputError):
+            validate_hybrid_source(cfg, streaming=True)
+
     def test_optional_validation_files_and_wrong_extension(self):
         self.assertEqual(parquet_files(None, required=False), [])
         with self.assertRaises(DatasetInputError):
@@ -282,7 +291,7 @@ class NativePipelineTests(unittest.TestCase):
         for row in self.rows:
             row["labels"] = "wrong"
         pq.write_table(pa.Table.from_pylist(self.rows), self.path)
-        with self.assertRaisesRegex(DatasetInputError, "冲突"):
+        with self.assertRaisesRegex(DatasetInputError, "labels conflicts with reward_model[.]ground_truth"):
             self.build()
 
     def test_invalid_raw_metadata_falls_back_before_native_getitem(self):
@@ -365,7 +374,7 @@ class NativePipelineTests(unittest.TestCase):
         self.assertEqual(prepared.aura_fingerprint, repeated.aura_fingerprint)
         self.assertEqual(len(prepared), len(self.rows))
         self.data.max_prompt_length = 1
-        with self.assertRaisesRegex(DatasetInputError, "没有有效样本"):
+        with self.assertRaisesRegex(DatasetInputError, "No valid Parquet samples"):
             self.build()
 
     def test_transparent_cache_and_template_change(self):
@@ -389,7 +398,7 @@ class NativePipelineTests(unittest.TestCase):
         pq.write_table(pa.Table.from_pylist(self.rows), self.path)
         self.loader.drop_last = False
         self.loader.train_iters = 3
-        with self.assertRaisesRegex(DatasetInputError, "短尾批"):
+        with self.assertRaisesRegex(DatasetInputError, "short tail batch"):
             self.build()
         from torch.utils.data import DataLoader
         from aura.trainer.train_adapter.verl.data.parquet_dataloader import (

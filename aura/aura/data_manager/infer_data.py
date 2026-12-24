@@ -20,7 +20,6 @@
 from collections import deque
 
 from aura.base.log.loggers import Loggers
-from aura.controllers.rollout_controller.rollout_client import RolloutClient
 
 logger = Loggers(__name__).get_logger()
 
@@ -42,6 +41,8 @@ class InferDataManager:
         return {}, []
 
     def put_data(self, output, index, metric=None):
+        from aura.controllers.rollout_controller.rollout_client import RolloutClient
+
         rollout_client = RolloutClient()
         rollout_client.send_outputs_to_train_server(output, metric)
 

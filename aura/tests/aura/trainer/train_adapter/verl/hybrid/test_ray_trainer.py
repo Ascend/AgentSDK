@@ -164,8 +164,10 @@ class TestHybridTrainer:
 
             yield trainer
 
-    def test_fit_basic_flow(self, mock_trainer, mock_data_proto):
-        """测试fit方法的基本流程"""
+    @pytest.mark.parametrize("rollout_n", [1, 2])
+    def test_fit_basic_flow(self, mock_trainer, mock_data_proto, rollout_n):
+        """Keep the original prompt batch aligned with repeated rollout outputs."""
+        mock_trainer.config.actor_rollout_ref.rollout.n = rollout_n
         with patch("aura.trainer.train_adapter.verl.hybrid.ray_trainer.DataProto") as mock_data_proto_class, \
                 patch("aura.trainer.train_adapter.verl.hybrid.ray_trainer.uuid.uuid4") as mock_uuid, \
                 patch("omegaconf.OmegaConf") as mock_omega_conf, \
@@ -210,6 +212,12 @@ class TestHybridTrainer:
 
             mock_trainer._load_checkpoint.assert_called_once()
             mock_trainer._get_gen_batch.assert_called_once()
+            # One repeat prepares generation; the second preserves uid and
+            # additional prompt metadata when merging the generated responses.
+            assert mock_data_proto.repeat.call_count == 2
+            for call in mock_data_proto.repeat.call_args_list:
+                assert call.kwargs == {"repeat_times": rollout_n, "interleave": True}
+            mock_data_proto.union.assert_any_call(mock_data_proto)
             mock_trainer._compute_reward_colocate.assert_called()
             mock_trainer._compute_old_log_prob.assert_called()
             mock_trainer._compute_values.assert_called()
@@ -764,3 +772,40 @@ class TestHybridTrainer:
             mock_trainer.fit()
 
             mock_rollout_skip.assert_called_once()
+
+
+    def test_streaming_empty_after_filtering_fails_instead_of_claiming_training_finished(self, mock_trainer):
+        from types import SimpleNamespace
+        from aura.data_manager.streaming_dataset import StreamingBatchLoader
+
+        class EmptyDataset:
+            source = SimpleNamespace(epoch=0)
+
+            def __len__(self):
+                return 1000  # Estimate cannot prove a single real sample exists.
+
+            def __iter__(self):
+                return iter([])
+
+            def set_epoch(self, epoch):
+                self.source.epoch = epoch
+
+        mock_trainer.train_dataset = EmptyDataset()
+        mock_trainer.train_dataloader = StreamingBatchLoader(mock_trainer.train_dataset, 4, list)
+        mock_trainer._load_checkpoint = MagicMock()
+        with patch("omegaconf.OmegaConf"):
+            with pytest.raises(RuntimeError, match="exhausted after 0 steps"):
+                mock_trainer.fit()
+
+    def test_streaming_restored_completed_target_does_not_consume_an_extra_batch(self, mock_trainer):
+        from types import SimpleNamespace
+        from aura.data_manager.streaming_dataset import StreamingBatchLoader
+
+        dataset = SimpleNamespace(source=SimpleNamespace(epoch=0))
+        mock_trainer.train_dataset = dataset
+        mock_trainer.train_dataloader = StreamingBatchLoader(dataset, 4, list)
+        mock_trainer._load_checkpoint = MagicMock(side_effect=lambda: setattr(mock_trainer, "global_steps", 10))
+        with patch("omegaconf.OmegaConf"):
+            mock_trainer.fit()  # Dataset has no iterator; consuming anything would fail.
+        assert mock_trainer.global_steps == 10
+        mock_trainer._validate.assert_not_called()

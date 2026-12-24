@@ -17,12 +17,13 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
-from typing import Dict, List, Optional, Any, Tuple
+from __future__ import annotations
 
-import numpy as np
-import torch
+from typing import TYPE_CHECKING, Dict, List, Optional, Any, Tuple
 
-from verl import DataProto
+if TYPE_CHECKING:
+    import torch
+    from verl import DataProto
 
 
 class VerlDataManager:
@@ -165,6 +166,12 @@ class VerlDataManager:
 
     def _dict_to_data_proto(self, data_dict: Dict) -> DataProto:
         """Convert the dict to DataProto"""
+        # Registry actors only construct and serialize this manager. Load the
+        # tensor backend in the consumer that actually converts a batch.
+        import numpy as np
+        import torch
+        from verl import DataProto
+
         tensors = {}
         non_tensors = {}
 

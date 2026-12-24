@@ -474,6 +474,29 @@ async def transform_episodes_to_batch(config, tokenizer, trajectories: List, tas
     return batch
 
 
+def _restore_prompt_uids(prompts, batch, n_samples_per_prompt):
+    """Translate task-local integer groups back to the trainer's prompt IDs."""
+    if "uid" not in prompts.non_tensor_batch:
+        return batch
+    uids = np.asarray(prompts.non_tensor_batch["uid"])
+    groups = np.asarray(batch.non_tensor_batch["uid"])
+    if (type(n_samples_per_prompt) is not int or n_samples_per_prompt < 1
+            or uids.ndim != 1 or len(uids) % n_samples_per_prompt
+            or groups.ndim != 1):
+        raise ValueError("Invalid hybrid prompt grouping")
+    if not np.array_equal(uids, np.repeat(uids[::n_samples_per_prompt], n_samples_per_prompt)):
+        raise ValueError("Hybrid rollout group does not identify an input prompt")
+    # rLLM returns the decimal prefix of its application ID as a string;
+    # VAEE returns an integer. Both identify the same task-local group.
+    source_groups = {str(index): uid for index, uid in enumerate(uids[::n_samples_per_prompt])}
+    try:
+        restored = [source_groups[str(group)] for group in groups]
+    except KeyError:
+        raise ValueError("Hybrid rollout group does not identify an input prompt") from None
+    batch.non_tensor_batch["uid"] = np.array(restored, dtype=uids.dtype)
+    return batch
+
+
 class HybridAgentLoopManager(AgentLoopManager):
     """Agent loop manager for hybrid (sync rollout + async agent) training mode."""
 
@@ -551,7 +574,7 @@ class HybridAgentLoopManager(AgentLoopManager):
             if self.traj_output_path is not None:
                 self.write_file(episode_list, prefix="trajectories")
             result = await transform_trajectories_to_batch(config, tokenizer, episode_list)
-        return result
+        return _restore_prompt_uids(prompts, result, config.actor_rollout_ref.rollout.n)
 
     def generate_sequences(self, prompts: DataProto) -> DataProto:
         """Synchronous entry point: forward prompts to the agent service and return results.
