@@ -20,19 +20,20 @@
 import os
 import socket
 import threading
+from functools import partial
 from pprint import pprint
 
 import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from omegaconf import OmegaConf
 
-from verl.experimental.separation.utils import create_resource_pool_manager, create_role_worker_mapping
-from verl.trainer.ppo.utils import Role
-from verl.trainer.main_ppo import run_ppo
-from verl.utils import hf_processor, hf_tokenizer
-
 from aura.controllers.utils.utils import DEFAULT_SLEEP_TIME
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
+from aura.data_manager.streaming_config import option, streaming_enabled
+from aura.trainer.train_adapter.verl.full_async.controller_data import (
+    controller_dataloader, data_optimized, synchronize_data_mode,
+)
 
 logger = Loggers(__name__).get_logger()
 
@@ -64,18 +65,37 @@ def _validate_fully_async_config(config) -> None:
     )
 
 
-def start_train_controller(actor_worker, config):
+def start_train_controller(actor_worker, config, resume_iteration=None, *, tokenizer=None, processor=None):
     from aura.controllers.train_controller.train_controller import TrainController
-    from functools import partial
-    from aura.trainer.train_adapter.verl.data.parquet_dataloader import build_rollout_dataloaders
-    from aura.trainer.train_adapter.verl.data.format_resolver import option
-    loader_factory = partial(build_rollout_dataloaders, data_config=config.data,
-                             tokenizer=tokenizer, processor=processor,
-                             model_path=config.actor_rollout_ref.model.path,
-                             trainer_config=config.trainer)
+
+    if streaming_enabled(config.extras.data_loader):
+        loader_factory = controller_dataloader(config)
+        optimized = data_optimized(config)
+    else:
+        from aura.trainer.train_adapter.verl.data.parquet_dataloader import build_rollout_dataloaders
+
+        loader_factory = partial(
+            build_rollout_dataloaders, data_config=config.data, tokenizer=tokenizer, processor=processor,
+            model_path=config.actor_rollout_ref.model.path, trainer_config=config.trainer,
+        )
+        optimized = option(config.extras.data_loader, "data_optimized", False)
+
+    export_options = {}
+    if actor_worker is not None and config.actor_rollout_ref.actor.strategy in ("fsdp", "fsdp2"):
+        inference_dtype = config.extras.get("inference_export_dtype")
+        omit_tied_embedding = config.extras.get("inference_export_omit_tied_embedding", False)
+        if inference_dtype is not None:
+            if inference_dtype not in ("bfloat16", "float16", "float32"):
+                raise ValueError("extras.inference_export_dtype must match the inference consumer's floating dtype")
+            export_options["inference_dtype"] = inference_dtype
+        if type(omit_tied_embedding) is not bool:
+            raise ValueError("extras.inference_export_omit_tied_embedding must be a boolean")
+        if omit_tied_embedding:
+            export_options["omit_tied_embedding"] = True
 
     controller = TrainController(
         actor_worker=actor_worker,
+        local_weight_export=True,
         global_batch_size=config.extras.data_loader.global_batch_size,
         n_samples_per_prompt=config.rollout.n,
         validate_num_samples=config.extras.validate_num_samples,
@@ -87,7 +107,9 @@ def start_train_controller(actor_worker, config):
         data_loader=config.extras.data_loader,
         initialize_rollout_dataloader=loader_factory,
         consumed_train_samples=config.extras.consumed_train_samples,
-        data_optimized=option(config.extras.data_loader, "data_optimized", False),
+        data_optimized=optimized,
+        **({"inference_export_options": export_options} if export_options else {}),
+        **({"resume_iteration": resume_iteration} if resume_iteration is not None else {}),
     )
     return controller
 
@@ -120,9 +142,13 @@ class FullyAsyncTaskRunner:
         logger.info(f"[ASYNC MAIN] TaskRunner hostname: {socket.gethostname()}, PID: {os.getpid()}")
         OmegaConf.resolve(config)
         _validate_fully_async_config(config)
-        pprint(OmegaConf.to_container(config, resolve=True))
+        pprint(redact_config(config))
 
-        logger.info(f"[ASYNC MAIN] config={config}")
+        from verl.experimental.separation.utils import create_role_worker_mapping
+        from verl.trainer.ppo.utils import Role
+        from verl.utils import hf_processor, hf_tokenizer
+
+        logger.info(f"[ASYNC MAIN] config={redact_config(config)}")
 
         local_path = config.actor_rollout_ref.model.path
         trust_remote_code = config.data.get("trust_remote_code", False)
@@ -159,10 +185,17 @@ class FullyAsyncTaskRunner:
         logger.info(f"total_train_steps {config.total_train_steps}")
         ray.get(self.components["trainer"].set_total_train_steps.remote(config.total_train_steps))
 
-        controller_config = config
         from aura.trainer.train_adapter.verl.full_async.replay_recovery import recovery_settings
         joint_recovery = recovery_settings(config)
-        if config.trainer.resume_mode != "disable" and joint_recovery is None:
+        controller_config = config
+        resume_kwargs = {}
+        resume_parameter_version = 0
+        if streaming_enabled(config.extras.data_loader):
+            # Restore the model before dispatch can open the saved source cursor.
+            completed = ray.get(self.components["trainer"].prepare_training.remote())
+            resume_kwargs["resume_iteration"] = completed
+            resume_parameter_version = completed // config.async_training.trigger_parameter_sync_step
+        elif config.trainer.resume_mode != "disable" and joint_recovery is None:
             version = ray.get(self.components["trainer"].load_checkpoint.remote())
             if version > 0:
                 completed = version * config.async_training.trigger_parameter_sync_step
@@ -172,7 +205,10 @@ class FullyAsyncTaskRunner:
                 logger.info(f"[ASYNC MAIN] Resume version={version}, completed={completed}, "
                             f"remaining={controller_config.total_train_steps}, "
                             f"consumed_prompts={controller_config.extras.consumed_train_samples}")
-        controller = start_train_controller(ray.get(self.components["trainer"].get_actor_wg.remote()), controller_config)
+        controller = start_train_controller(
+            ray.get(self.components["trainer"].get_actor_wg.remote()), controller_config,
+            tokenizer=tokenizer, processor=processor, **resume_kwargs,
+        )
         controller.pre_initialize()
         from aura.memory.replay.config import replay_ratio
         if replay_ratio(config) > 0:
@@ -180,7 +216,10 @@ class FullyAsyncTaskRunner:
             self.components["replay_controller"] = controller
         controller.wait_for_rollout_unit_ready()
         if joint_recovery is None:
-            controller.initialize_rollout()
+            if resume_parameter_version:
+                controller.initialize_rollout(resume_parameter_version=resume_parameter_version)
+            else:
+                controller.initialize_rollout()
 
         from aura.data_manager.data_manager import DataManager
 
@@ -201,6 +240,9 @@ class FullyAsyncTaskRunner:
         Args:
             config: OmegaConf configuration object.
         """
+        from verl.experimental.separation.utils import create_resource_pool_manager
+        from verl.trainer.ppo.utils import Role
+
         trainer_role_mapping = {
             role: worker_cls
             for role, worker_cls in self.components["role_worker_mapping"].items()
@@ -290,19 +332,41 @@ class FullyAsyncTaskRunner:
             ray.cancel(future)
 
 
-@ray.remote
+@ray.remote(max_retries=0)
 def start_train(work_mode, train_config, rollout_config, agent_service, infer_service):
+    # A fresh retry cannot safely reuse the live trainer/placement group left by
+    # a failed rollout. Recover explicitly from a committed checkpoint instead.
+    if getattr(train_config, "async_training", None) is None:
+        raise RuntimeError("must set async_training config")
     OmegaConf.update(train_config, "extras.work_mode", work_mode, force_add=True)
+    from aura.memory.replay.config import replay_ratio
+
+    streaming = streaming_enabled(option(train_config.extras, "data_loader", {}))
+    if streaming and replay_ratio(train_config) > 0:
+        raise ValueError("Streaming data cursors require one source batch per update and cannot be used with replay")
+
+    from verl.trainer.main_ppo import run_ppo
+    from aura.memory.replay.launcher import prepare_replay
     from aura.trainer.rollout.rollout_service import start_rollout
     from aura.trainer.train_adapter.verl.full_async.checkpoint_utils import checkpoint_version, resolve_checkpoint
-
     from aura.trainer.train_adapter.verl.full_async.replay_recovery import recovery_settings, select_pair
+
+    if streaming:
+        synchronize_data_mode(train_config, rollout_config)
+    else:
+        from aura.trainer.train_adapter.verl.data.format_resolver import synchronize_data_optimized
+        synchronize_data_optimized(train_config, rollout_config, work_mode)
     joint_recovery = recovery_settings(train_config)
     path = None if joint_recovery else resolve_checkpoint(train_config.trainer)
-    from aura.memory.replay.launcher import prepare_replay
     replay_actor = prepare_replay(train_config, rollout_config)
     version = checkpoint_version(path) if path else 0
-    env = {"RESUME_ITERATION": str(version if path else -1), "AURA_RESUME_HF_PATH": ""}
+    env = {
+        "RESUME_ITERATION": str(version if path else -1),
+        "AURA_RESUME_HF_PATH": "",
+        "AURA_PAIRED_RECOVERY": "1" if joint_recovery else "0",
+        "TORCH_DEVICE_BACKEND_AUTOLOAD": "0",
+        "ACCELERATE_USE_CPU": "true",
+    }
     if joint_recovery and joint_recovery.get('from_branch'):
         from aura.memory.replay.config import ReplayConfig
         selected = select_pair(joint_recovery, ReplayConfig.from_mapping(train_config.replay), replay_actor)
@@ -318,8 +382,6 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
         with open_dict(train_config):
             train_config.replay_recovery.commit_id = body['commit_id']
         env.update(RESUME_ITERATION=str(body['policy_version']), AURA_RESUME_HF_PATH=hf_path)
-    if joint_recovery:
-        env['AURA_PAIRED_RECOVERY'] = '1'
     if path:
         completed = version * train_config.async_training.trigger_parameter_sync_step
         if train_config.total_train_steps <= completed:
@@ -328,13 +390,14 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
         train_config.trainer.resume_mode = "resume_path"
         train_config.trainer.resume_from_path = path
         rollout_config.train_iters = train_config.total_train_steps - completed
-        hf_path = os.path.join(path, "actor", "huggingface")
-        if not os.path.isdir(hf_path) or not any(
-            name.endswith(".safetensors") and os.path.isfile(os.path.join(hf_path, name))
-            for name in os.listdir(hf_path)
-        ):
-            raise ValueError("one-step resume requires checkpoint save_contents to include hf_model")
-        env["AURA_RESUME_HF_PATH"] = hf_path
+        if not streaming:
+            hf_path = os.path.join(path, "actor", "huggingface")
+            if not os.path.isdir(hf_path) or not any(
+                name.endswith(".safetensors") and os.path.isfile(os.path.join(hf_path, name))
+                for name in os.listdir(hf_path)
+            ):
+                raise ValueError("one-step resume requires checkpoint save_contents to include hf_model")
+            env["AURA_RESUME_HF_PATH"] = hf_path
 
     # Submit the rollout task asynchronously.
     ref = start_rollout.options(
@@ -358,10 +421,7 @@ def start_train(work_mode, train_config, rollout_config, agent_service, infer_se
     threading.Thread(target=monitor_rollout, daemon=True).start()
 
     # Continue the main execution without blocking.
-    logger.info(f"{train_config=}, {work_mode=}")
-
-    if not hasattr(train_config, "async_training"):
-        raise RuntimeError("must set async_training config")
+    logger.info(f"train_config={redact_config(train_config)}, work_mode={work_mode}")
 
     from time import time
 
@@ -392,7 +452,7 @@ def start_dummy_train(work_mode, train_config, rollout_config, agent_service, in
     ).remote(rollout_config=rollout_config, agent_service=agent_service, infer_service=infer_service)
 
     # Continue the main execution without blocking.
-    logger.info(f"{train_config=}, {work_mode=}")
+    logger.info(f"train_config={redact_config(train_config)}, work_mode={work_mode}")
 
     # Start only the training controller.
     controller = start_train_controller(None, train_config)
