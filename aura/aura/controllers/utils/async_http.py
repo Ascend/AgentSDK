@@ -25,7 +25,6 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Dict
 
 import aiohttp
-import torch
 
 from aura.base.log.loggers import Loggers
 from aura.controllers.utils.http_status import HTTP_OK_200
@@ -38,9 +37,28 @@ _executor = ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 2))
 
 # light-weight pickler run in a *separate process*
 def _dumps(batch_dict: Dict[str, Any]) -> bytes:
+    # Ray also imports this module when deserializing DispatchActor handles.
+    # Tensor serialization runs only in the batch sender's worker process.
+    import torch
+
     buf = io.BytesIO()
     torch.save(batch_dict, buf, pickle_protocol=5, _use_new_zipfile_serialization=False)
     return buf.getvalue()
+
+
+def _array_dumps(batch):
+    from aura.controllers.utils.array_batch import encode_array_batch
+
+    try:
+        return encode_array_batch(batch)
+    except (TypeError, ValueError):
+        return None
+
+
+def _torch_array_dumps(body):
+    from aura.controllers.utils.array_batch import decode_array_batch
+
+    return _dumps(decode_array_batch(body))
 
 
 # async post that streams the bytes
@@ -68,10 +86,19 @@ async def async_send_batch(
         owned = True
     try:
         logger.info(f"async send batch to {url}")
-        for attempt in range(1, retry + 1):
+        body = await loop.run_in_executor(None, _array_dumps, batch)
+        array_body = body is not None
+        if body is None:
             body = await loop.run_in_executor(_executor, _dumps, batch)
+        for attempt in range(1, retry + 1):
             res = await client_post(session, url, body)
             s = int(res.get("status") or 0)
+            if array_body and s in (400, 415):
+                # Older rollout services only accept native torch uploads.
+                body = await loop.run_in_executor(_executor, _torch_array_dumps, body)
+                array_body = False
+                res = await client_post(session, url, body)
+                s = int(res.get("status") or 0)
             if s == HTTP_OK_200:
                 logger.info(f"async send batch succeed, res: {res}")
                 return res

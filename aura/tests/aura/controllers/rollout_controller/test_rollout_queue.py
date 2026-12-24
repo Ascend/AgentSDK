@@ -27,38 +27,20 @@ from aura.controllers.rollout_controller.rollout_queue import (
     get_rollout_queue_actor,
 )
 
-import sys
+import asyncio
 from unittest.mock import MagicMock
 
-# Mock ray before importing the module under test
-mock_ray = MagicMock()
-mock_ray.remote = lambda func_or_class: func_or_class
-mock_ray.get = MagicMock(return_value=None)
-mock_ray.get_actor = MagicMock()
-mock_ray.kill = MagicMock()
-mock_ray.is_initialized = MagicMock(return_value=True)
-mock_ray.available_resources = MagicMock(return_value={"CPU": 8})
 
-sys.modules['ray'] = mock_ray
+# Test the actor implementation without starting a Ray cluster.
+if hasattr(RolloutQueueActor, "__ray_metadata__"):
+    RolloutQueueActor = RolloutQueueActor.__ray_metadata__.modified_class
 
-import sys
-from unittest.mock import MagicMock
 
-# Mock ray before importing the module under test
-mock_ray = MagicMock()
-mock_ray.remote = lambda func_or_class: func_or_class
-mock_ray.get = MagicMock(return_value=None)
-mock_ray.get_actor = MagicMock()
-mock_ray.kill = MagicMock()
-mock_ray.is_initialized = MagicMock(return_value=True)
-mock_ray.available_resources = MagicMock(return_value={"CPU": 8})
-
-sys.modules['ray'] = mock_ray
-
+@pytest.mark.asyncio
 class TestRolloutQueueActor:
     """Test cases for RolloutQueueActor class."""
 
-    def test_init(self):
+    async def test_init(self):
         """Test RolloutQueueActor initialization."""
         actor = RolloutQueueActor()
 
@@ -71,72 +53,84 @@ class TestRolloutQueueActor:
         assert isinstance(actor.shutdown_event, threading.Event)
         assert not actor.shutdown_event.is_set()
 
-    def test_add_queue(self):
+    async def test_add_queue(self):
         """Test add_queue method."""
         actor = RolloutQueueActor()
         batch = {"data": "test_batch"}
 
-        actor.add_queue(batch)
+        await actor.add_queue(batch)
 
         assert len(actor.batch_queue) == 1
         assert actor.batch_queue[0] == batch
 
-    def test_add_queue_multiple(self):
+    async def test_add_queue_multiple(self):
         """Test adding multiple items to queue."""
         actor = RolloutQueueActor()
         batch1 = {"data": "batch1"}
         batch2 = {"data": "batch2"}
         batch3 = {"data": "batch3"}
 
-        actor.add_queue(batch1)
-        actor.add_queue(batch2)
-        actor.add_queue(batch3)
+        await actor.add_queue(batch1)
+        await actor.add_queue(batch2)
+        await actor.add_queue(batch3)
 
         assert len(actor.batch_queue) == 3
         assert list(actor.batch_queue) == [batch1, batch2, batch3]
 
-    def test_pop_queue(self):
+    async def test_recovery_barrier_rejects_late_prompt_admission(self):
+        actor = RolloutQueueActor(max_queue_size=1)
+        delivery = {"stream": "source", "sequence": 1}
+        batch = {"data": "prompt"}
+        assert actor.quiesce_replay()
+        with pytest.raises(RuntimeError, match="recovery generation barrier"):
+            await actor.add_queue(batch, delivery_id=delivery)
+        assert actor.queue_size() == 0
+        actor.resume_replay()
+        assert await actor.add_queue(batch, delivery_id=delivery)
+        assert await actor.pop_queue() == batch
+
+    async def test_pop_queue(self):
         """Test pop_queue method."""
         actor = RolloutQueueActor()
         batch = {"data": "test_batch"}
-        actor.add_queue(batch)
+        await actor.add_queue(batch)
 
-        result = actor.pop_queue()
+        result = await actor.pop_queue()
 
         assert result == batch
         assert len(actor.batch_queue) == 0
 
-    def test_pop_queue_fifo(self):
+    async def test_pop_queue_fifo(self):
         """Test that pop_queue follows FIFO order."""
         actor = RolloutQueueActor()
         batch1 = {"data": "batch1"}
         batch2 = {"data": "batch2"}
         batch3 = {"data": "batch3"}
 
-        actor.add_queue(batch1)
-        actor.add_queue(batch2)
-        actor.add_queue(batch3)
+        await actor.add_queue(batch1)
+        await actor.add_queue(batch2)
+        await actor.add_queue(batch3)
 
-        assert actor.pop_queue() == batch1
-        assert actor.pop_queue() == batch2
-        assert actor.pop_queue() == batch3
+        assert await actor.pop_queue() == batch1
+        assert await actor.pop_queue() == batch2
+        assert await actor.pop_queue() == batch3
 
-    def test_queue_size(self):
+    async def test_queue_size(self):
         """Test queue_size method."""
         actor = RolloutQueueActor()
 
         assert actor.queue_size() == 0
 
-        actor.add_queue({"data": "batch1"})
+        await actor.add_queue({"data": "batch1"})
         assert actor.queue_size() == 1
 
-        actor.add_queue({"data": "batch2"})
+        await actor.add_queue({"data": "batch2"})
         assert actor.queue_size() == 2
 
-        actor.pop_queue()
+        await actor.pop_queue()
         assert actor.queue_size() == 1
 
-    def test_add_abort_queue(self):
+    async def test_add_abort_queue(self):
         """Test add_abort_queue method."""
         actor = RolloutQueueActor()
         request = {"request_id": "123"}
@@ -146,7 +140,7 @@ class TestRolloutQueueActor:
         assert len(actor.abort_queue) == 1
         assert actor.abort_queue[0] == request
 
-    def test_add_abort_queue_multiple(self):
+    async def test_add_abort_queue_multiple(self):
         """Test adding multiple items to abort queue."""
         actor = RolloutQueueActor()
         request1 = {"request_id": "123"}
@@ -158,7 +152,7 @@ class TestRolloutQueueActor:
         assert len(actor.abort_queue) == 2
         assert list(actor.abort_queue) == [request1, request2]
 
-    def test_pop_abort_queue(self):
+    async def test_pop_abort_queue(self):
         """Test pop_abort_queue method."""
         actor = RolloutQueueActor()
         request = {"request_id": "123"}
@@ -169,7 +163,7 @@ class TestRolloutQueueActor:
         assert result == request
         assert len(actor.abort_queue) == 0
 
-    def test_pop_abort_queue_fifo(self):
+    async def test_pop_abort_queue_fifo(self):
         """Test that pop_abort_queue follows FIFO order."""
         actor = RolloutQueueActor()
         request1 = {"request_id": "123"}
@@ -184,7 +178,7 @@ class TestRolloutQueueActor:
         assert actor.pop_abort_queue() == request2
         assert actor.pop_abort_queue() == request3
 
-    def test_set_running(self):
+    async def test_set_running(self):
         """Test set_running method."""
         actor = RolloutQueueActor()
 
@@ -194,7 +188,7 @@ class TestRolloutQueueActor:
 
         assert actor.running is True
 
-    def test_set_block(self):
+    async def test_set_block(self):
         """Test set_block method."""
         actor = RolloutQueueActor()
         actor.set_running()
@@ -205,7 +199,7 @@ class TestRolloutQueueActor:
 
         assert actor.running is False
 
-    def test_is_running(self):
+    async def test_is_running(self):
         """Test is_running method."""
         actor = RolloutQueueActor()
 
@@ -217,27 +211,27 @@ class TestRolloutQueueActor:
         actor.set_block()
         assert actor.is_running() is False
 
-    def test_shutdown(self):
+    async def test_shutdown(self):
         """Test shutdown method."""
         actor = RolloutQueueActor()
 
         assert not actor.shutdown_event.is_set()
 
-        actor.shutdown()
+        await actor.shutdown()
 
         assert actor.shutdown_event.is_set()
 
-    def test_is_shutdown(self):
+    async def test_is_shutdown(self):
         """Test is_shutdown method."""
         actor = RolloutQueueActor()
 
         assert actor.is_shutdown() is False
 
-        actor.shutdown()
+        await actor.shutdown()
 
         assert actor.is_shutdown() is True
 
-    def test_init_done(self):
+    async def test_init_done(self):
         """Test init_done method."""
         actor = RolloutQueueActor()
 
@@ -273,3 +267,69 @@ def cleanup():
     for mod in mocked_modules:
         if mod in sys.modules:
             del sys.modules[mod]
+
+
+@pytest.mark.asyncio
+async def test_full_queue_blocks_push_until_pop():
+    actor = RolloutQueueActor(max_queue_size=1)
+    await actor.add_queue("first")
+    producer = asyncio.create_task(actor.add_queue("second"))
+    await asyncio.sleep(0)
+    assert not producer.done()
+    assert actor.queue_size() == 1
+    assert await actor.pop_queue() == "first"
+    await asyncio.wait_for(producer, timeout=1)
+    assert await actor.pop_queue() == "second"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_releases_waiting_producer():
+    actor = RolloutQueueActor(max_queue_size=1)
+    await actor.add_queue("first")
+    producer = asyncio.create_task(actor.add_queue("second"))
+    await asyncio.sleep(0)
+    assert not producer.done()
+    await actor.shutdown()
+    with pytest.raises(RuntimeError, match="shut down"):
+        await asyncio.wait_for(producer, timeout=1)
+    assert actor.queue_size() == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_producer_does_not_add_a_batch():
+    actor = RolloutQueueActor(max_queue_size=1)
+    await actor.add_queue("first")
+    producer = asyncio.create_task(actor.add_queue("cancelled"))
+    await asyncio.sleep(0)
+    producer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await producer
+    assert await actor.pop_queue() == "first"
+    await actor.add_queue("next")
+    assert await actor.pop_queue() == "next"
+
+
+@pytest.mark.asyncio
+async def test_streaming_retry_is_idempotent_even_after_pop():
+    actor = RolloutQueueActor(max_queue_size=1)
+    first = {"stream": "source", "sequence": 11}  # May resume at any model step.
+    assert await actor.add_queue("first", first) is True
+    assert await actor.add_queue("duplicate", first) is False
+    assert await actor.pop_queue() == "first"
+    assert await actor.add_queue("late retry", first) is False
+    assert actor.queue_size() == 0
+    with pytest.raises(ValueError, match="gap"):
+        await actor.add_queue("gap", {"stream": "source", "sequence": 13})
+    with pytest.raises(ValueError, match="different streaming source"):
+        await actor.add_queue("wrong source", {"stream": "other", "sequence": 12})
+    assert await actor.add_queue("second", {"stream": "source", "sequence": 12}) is True
+    assert await actor.pop_queue() == "second"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery_id", [{}, {"stream": "x", "sequence": True}, {"stream": "x", "sequence": 0}])
+async def test_malformed_delivery_id_cannot_change_queue(delivery_id):
+    actor = RolloutQueueActor(max_queue_size=1)
+    with pytest.raises(ValueError, match="delivery ID"):
+        await actor.add_queue("bad", delivery_id)
+    assert actor.queue_size() == 0

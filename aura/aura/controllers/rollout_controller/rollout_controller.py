@@ -52,6 +52,8 @@ def clean_rollout_weights(weight_save_dir):
 
 class RolloutController:
     def __init__(self, **kwargs):
+        self.max_queue_size = kwargs.pop("max_queue_size", 0)
+        self.rollout_worker = kwargs.pop("rollout_worker", None)
         self.rollout_server = None
         self.rollout_queue_actor = None
         self.rollout_weight_manager = None
@@ -76,7 +78,11 @@ class RolloutController:
             name="rollout_queue",
             cls=RolloutQueueActor,
             namespace=TRAIN_CONTROLLER_NAMESPACE,
-            options={"num_cpus": DEFAULT_CPUS, "max_concurrency": MAX_CONCURRENCY},
+            # RolloutServer decodes uploads with map_location="cpu". This
+            # queue only forwards those CPU batches and runs no model kernels.
+            options={"num_cpus": DEFAULT_CPUS, "max_concurrency": MAX_CONCURRENCY,
+                     "runtime_env": {"env_vars": {"TORCH_DEVICE_BACKEND_AUTOLOAD": "0"}}},
+            actor_kwargs={"max_queue_size": self.max_queue_size},
         )
         ray.get(self.rollout_queue_actor.init_done.remote())
         logger.info(">>> rollout queue actor create succeed")
@@ -85,7 +91,8 @@ class RolloutController:
         parts = self.rollout_server_addr.split(":")
 
         self.rollout_server = RolloutServer(
-            rollout_queue=self.rollout_queue_actor, rollout_weight_manager=self.rollout_weight_manager
+            rollout_queue=self.rollout_queue_actor, rollout_weight_manager=self.rollout_weight_manager,
+            **({"rollout_worker": self.rollout_worker} if self.rollout_worker is not None else {}),
         )
 
         app = FastAPI()

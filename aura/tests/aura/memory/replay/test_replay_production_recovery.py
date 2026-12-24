@@ -108,19 +108,21 @@ def test_ambiguous_source_adapter_is_poisoned(stage):
     with pytest.raises(RuntimeError): adapter.resume()
 
 
-def test_atomic_rollout_barrier_waits_for_real_generation():
+@pytest.mark.asyncio
+async def test_atomic_rollout_barrier_waits_for_real_generation():
     from aura.controllers.rollout_controller.rollout_queue import RolloutQueueActor
     cls = RolloutQueueActor.__ray_metadata__.modified_class
     queue = cls()
     assert queue.begin_generation()
     assert not queue.quiesce_replay()
-    queue.add_queue({'prompt': 1})
+    await queue.add_queue({'prompt': 1})
     queue.end_generation()
     assert not queue.quiesce_replay()
-    queue.pop_queue()
+    await queue.pop_queue()
     assert queue.quiesce_replay()
     assert not queue.begin_generation()
-    with pytest.raises(RuntimeError): queue.add_queue({'late': True})
+    with pytest.raises(RuntimeError):
+        await queue.add_queue({'late': True})
     queue.resume_replay()
     assert queue.begin_generation()
     queue.end_generation()
