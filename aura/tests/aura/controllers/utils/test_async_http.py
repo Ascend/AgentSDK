@@ -71,7 +71,8 @@ class TestDumps(unittest.TestCase):
 
     def test_dumps_calls_torch_save(self):
         """_dumps calls torch.save with the correct arguments."""
-        with patch.object(_async_http_mod, 'torch') as patched_torch:
+        with patch.dict(sys.modules, {'torch': MagicMock()}) as modules:
+            patched_torch = modules['torch']
             _dumps(self.batch_dict)
 
             patched_torch.save.assert_called_once()
@@ -82,7 +83,7 @@ class TestDumps(unittest.TestCase):
 
     def test_dumps_returns_bytes(self):
         """_dumps returns bytes from the BytesIO buffer."""
-        with patch.object(_async_http_mod, 'torch') as patched_torch:
+        with patch.dict(sys.modules, {'torch': MagicMock()}):
             result = _dumps(self.batch_dict)
 
             # The result comes from buf.getvalue(), which is a bytes object
@@ -91,7 +92,8 @@ class TestDumps(unittest.TestCase):
 
     def test_dumps_with_empty_dict(self):
         """_dumps handles an empty dictionary."""
-        with patch.object(_async_http_mod, 'torch') as patched_torch:
+        with patch.dict(sys.modules, {'torch': MagicMock()}) as modules:
+            patched_torch = modules['torch']
             result = _dumps({})
 
             patched_torch.save.assert_called_once()

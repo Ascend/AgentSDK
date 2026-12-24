@@ -20,69 +20,71 @@ import sys
 import importlib.util
 from unittest.mock import MagicMock
 import os
-import pytest
 import tempfile
 from unittest.mock import patch
+
+# Scope collection-time dependency mocks to this import only.
+_original_modules = {}
+
+
+def _mock_and_save(name, value):
+    _original_modules[name] = sys.modules.get(name)
+    sys.modules[name] = value
+
 
 # Mock openai before importing the module under test
 mock_openai = MagicMock()
 mock_openai.__spec__ = importlib.util.spec_from_loader('openai', loader=None)
-sys.modules['openai'] = mock_openai
+_mock_and_save('openai', mock_openai)
 
 # Mock vertexai and google.cloud before importing the module under test
-sys.modules['vertexai'] = MagicMock()
-sys.modules['google'] = MagicMock()
-sys.modules['google.cloud'] = MagicMock()
-sys.modules['google.cloud.aiplatform_v1beta1'] = MagicMock()
-sys.modules['google.cloud.aiplatform_v1beta1.types'] = MagicMock()
-sys.modules['google.cloud.aiplatform_v1beta1.types.content'] = MagicMock()
+_mock_and_save('vertexai', MagicMock())
+_mock_and_save('google', MagicMock())
+_mock_and_save('google.cloud', MagicMock())
+_mock_and_save('google.cloud.aiplatform_v1beta1', MagicMock())
+_mock_and_save('google.cloud.aiplatform_v1beta1.types', MagicMock())
+_mock_and_save('google.cloud.aiplatform_v1beta1.types.content', MagicMock())
 
 # Mock sentence_transformers before importing the module under test
-sys.modules['sentence_transformers'] = MagicMock()
-sys.modules['vertexai.generative_models'] = MagicMock()
+_mock_and_save('sentence_transformers', MagicMock())
+_mock_and_save('vertexai.generative_models', MagicMock())
 
-
-# Mock FastAPI before importing the module under test
-class HTTPException(Exception):
-    def __init__(self, status_code, detail):
-        self.status_code = status_code
-        self.detail = detail
-        super().__init__(detail)
-
-
-mock_fastapi = MagicMock()
-mock_fastapi.HTTPException = HTTPException
-mock_fastapi.APIRouter = MagicMock()
-mock_fastapi.Request = MagicMock()
-mock_fastapi.UploadFile = MagicMock()
-mock_fastapi.File = MagicMock()
-
-sys.modules['fastapi'] = mock_fastapi
 
 # Mock ray before importing the module under test
 mock_ray = MagicMock()
-mock_ray.remote = lambda func_or_class: func_or_class
+mock_ray.remote = lambda func_or_class=None, **options: (
+    func_or_class if func_or_class is not None else lambda cls: cls
+)
 mock_ray.get = MagicMock(return_value=None)
 mock_ray.get_actor = MagicMock()
 mock_ray.kill = MagicMock()
 mock_ray.is_initialized = MagicMock(return_value=True)
 mock_ray.available_resources = MagicMock(return_value={"CPU": 8})
 
-sys.modules['ray'] = mock_ray
-sys.modules['ray.serve'] = MagicMock()
-sys.modules['ray.util'] = MagicMock()
-sys.modules['ray.util.placement_group'] = MagicMock()
-sys.modules['ray.util.scheduling_strategies'] = MagicMock()
-sys.modules['ray.exceptions'] = MagicMock()
+_mock_and_save('ray', mock_ray)
+_mock_and_save('ray.serve', MagicMock())
+_mock_and_save('ray.util', MagicMock())
+_mock_and_save('ray.util.placement_group', MagicMock())
+_mock_and_save('ray.util.scheduling_strategies', MagicMock())
+_mock_and_save('ray.exceptions', MagicMock())
 
 # Mock uvicorn
-sys.modules['uvicorn'] = MagicMock()
+_mock_and_save('uvicorn', MagicMock())
+
+# Keep the real queue class from caching the temporary Ray decorators.
+_mock_and_save('aura.controllers.rollout_controller.rollout_queue', MagicMock())
 
 from aura.controllers.rollout_controller.rollout_controller import (
     clean_rollout_weights,
     RolloutController,
 )
 from aura.base.utils.globals import ROLLOUT_WEIGHTS_PREFIX
+
+for _name, _original in _original_modules.items():
+    if _original is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _original
 
 
 class TestCleanRolloutWeights:
@@ -454,31 +456,3 @@ class TestRolloutController:
 
         assert result is True
         mock_server.running.assert_called_once()
-
-
-@pytest.fixture(scope="module", autouse=True)
-def cleanup_module():
-    """Cleanup mock modules after all tests in this module."""
-    yield
-    modules_to_clean = [
-        'openai',
-        'vertexai',
-        'google',
-        'google.cloud',
-        'google.cloud.aiplatform_v1beta1',
-        'google.cloud.aiplatform_v1beta1.types',
-        'google.cloud.aiplatform_v1beta1.types.content',
-        'sentence_transformers',
-        'vertexai.generative_models',
-        'fastapi',
-        'ray',
-        'ray.serve',
-        'ray.util',
-        'ray.util.placement_group',
-        'ray.util.scheduling_strategies',
-        'ray.exceptions',
-        'uvicorn',
-    ]
-    for mod in modules_to_clean:
-        if mod in sys.modules:
-            del sys.modules[mod]

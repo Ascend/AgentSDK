@@ -21,24 +21,6 @@ import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
 import io
 
-# Mock FastAPI before importing the module under test
-import sys
-
-class HTTPException(Exception):
-    def __init__(self, status_code, detail):
-        self.status_code = status_code
-        self.detail = detail
-        super().__init__(detail)
-
-mock_fastapi = MagicMock()
-mock_fastapi.HTTPException = HTTPException
-mock_fastapi.APIRouter = MagicMock()
-mock_fastapi.Request = MagicMock()
-mock_fastapi.UploadFile = MagicMock()
-mock_fastapi.File = MagicMock()
-
-sys.modules['fastapi'] = mock_fastapi
-
 from aura.controllers.rollout_controller.rollout_server import RolloutServer
 from aura.controllers.utils.http_status import HTTP_ERROR_400
 
@@ -103,6 +85,7 @@ class TestRolloutServer:
 
         mock_file = MagicMock()
         mock_file.read = AsyncMock(return_value=b"test_data")
+        mock_file.close = AsyncMock()
 
         server = RolloutServer(mock_queue, mock_weight_manager)
 
@@ -119,13 +102,14 @@ class TestRolloutServer:
     def test_receive_batch_invalid_file(self):
         """Test receive_batch method with invalid file."""
         from aura.controllers.rollout_controller.rollout_server import HTTPException
-        
+
         mock_queue = MagicMock()
         mock_queue.add_queue = AsyncMock()
         mock_weight_manager = MagicMock()
 
         mock_file = MagicMock()
         mock_file.read = AsyncMock(return_value=b"invalid_data")
+        mock_file.close = AsyncMock()
 
         server = RolloutServer(mock_queue, mock_weight_manager)
 
@@ -137,13 +121,13 @@ class TestRolloutServer:
                 del _should_raise_exception
 
             assert exc_info.value.status_code == HTTP_ERROR_400
-            assert "Invalid torch file" in exc_info.value.detail
+            assert "Invalid batch file" in exc_info.value.detail
 
     def test_handle_weights_update(self):
         """Test handle_weights_update method."""
         mock_queue = MagicMock()
         mock_weight_manager = MagicMock()
-        mock_weight_manager.sync_weights_update = MagicMock()
+        mock_weight_manager.sync_weights_update.remote = AsyncMock()
 
         mock_request = MagicMock()
         mock_request.body = AsyncMock(return_value=b"/path/to/weights")
@@ -179,33 +163,3 @@ class TestRolloutServer:
 
         assert server.router is not None
         assert hasattr(server.router, 'post')
-
-
-@pytest.fixture(autouse=True)
-def ensure_mock():
-    """Ensure fastapi mock exists before each test."""
-    if 'fastapi' not in sys.modules:
-        class HTTPException(Exception):
-            def __init__(self, status_code, detail):
-                self.status_code = status_code
-                self.detail = detail
-                super().__init__(detail)
-        mock_fastapi = MagicMock()
-        mock_fastapi.HTTPException = HTTPException
-        mock_fastapi.APIRouter = MagicMock()
-        mock_fastapi.Request = MagicMock()
-        mock_fastapi.UploadFile = MagicMock()
-        mock_fastapi.File = MagicMock()
-        sys.modules['fastapi'] = mock_fastapi
-    yield
-
-
-@pytest.fixture(scope="module", autouse=True)
-def cleanup_module():
-    """Cleanup mock modules after all tests in this module."""
-    yield
-    import sys
-    modules_to_clean = ['fastapi']
-    for mod in modules_to_clean:
-        if mod in sys.modules:
-            del sys.modules[mod]
