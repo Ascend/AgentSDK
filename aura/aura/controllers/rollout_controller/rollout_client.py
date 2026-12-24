@@ -23,7 +23,7 @@ import requests
 import torch
 
 from aura.base.log.loggers import Loggers
-from aura.base.utils.utils import singleton
+from aura.base.utils import singleton
 from aura.controllers.rollout_controller.rollout_queue import get_rollout_queue_actor
 from aura.controllers.utils.controller_config import ControllerConfig
 from aura.controllers.utils.http_status import HTTP_OK_200

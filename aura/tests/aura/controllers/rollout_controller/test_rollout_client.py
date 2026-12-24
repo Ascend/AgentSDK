@@ -54,7 +54,10 @@ _mock_and_save('vertexai.generative_models', MagicMock())
 # --------------------------
 mock_ray = types.ModuleType("ray")
 mock_ray.__path__ = []  # make it a package
-mock_ray.remote = lambda func_or_class: func_or_class
+mock_ray.remote = lambda func_or_class=None, **options: (
+    func_or_class if func_or_class is not None else lambda cls: cls
+)
+mock_ray.method = lambda **options: lambda method: method
 mock_ray.get = MagicMock(return_value=None)
 mock_ray.get_actor = MagicMock()
 mock_ray.kill = MagicMock()
@@ -75,6 +78,9 @@ _mock_and_save("ray.dag.compiled_dag_node", mock_ray_dag_compiled)
 # --------------------------
 # Import target after mocks
 # --------------------------
+# Keep the real queue class from caching the temporary Ray decorators.
+_mock_and_save('aura.controllers.rollout_controller.rollout_queue', MagicMock())
+
 from aura.controllers.rollout_controller.rollout_client import (
     send_ready_to_train_remote,
     send_outputs_to_train_server_remote,
@@ -82,6 +88,14 @@ from aura.controllers.rollout_controller.rollout_client import (
 )
 from aura.controllers.utils.http_status import HTTP_OK_200
 from aura.controllers.utils.utils import DEFAULT_SLEEP_TIME, DEFAULT_URL_METHOD
+
+# Restore dependency bindings during collection; a fixture teardown runs too
+# late to protect other test modules imported by pytest.
+for _name, _original in _original_modules.items():
+    if _original is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _original
 
 
 class TestSendReadyToTrainRemote:
@@ -379,12 +393,7 @@ class TestRolloutClient:
 
 @pytest.fixture(scope="module", autouse=True)
 def cleanup_module():
-    """Reset singleton and restore original modules after all tests in this module."""
+    """Reset the test singleton after this module's tests."""
     yield
     if hasattr(RolloutClient, '__wrapped__'):
         RolloutClient.__wrapped__ = None
-    for mod_name, original_module in _original_modules.items():
-        if original_module is None:
-            sys.modules.pop(mod_name, None)
-        else:
-            sys.modules[mod_name] = original_module

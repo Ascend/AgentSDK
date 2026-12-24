@@ -109,8 +109,8 @@ class TestLoggers(unittest.TestCase):
 
     def test_loggers_init(self):
         """Test Loggers class initialization"""
-        logger = Loggers(name="test_logger", logger_level=logging.DEBUG)
-        self.assertEqual(logger.logger.name, "test_logger")
+        logger = Loggers(name="aura.tests.loggers.init", logger_level=logging.DEBUG)
+        self.assertEqual(logger.logger.name, "aura.tests.loggers.init")
         self.assertEqual(logger.logger.level, logging.DEBUG)
         self.assertEqual(len(logger.logger.handlers), 1)
         self.assertIsInstance(logger.logger.handlers[0], logging.StreamHandler)

@@ -17,13 +17,7 @@
 # -------------------------------------------------------------------------
 import logging
 import os
-
-
-def _get_distributed_backend():
-    """Load torch.distributed only when rank-aware logging is requested."""
-    import torch.distributed as dist
-
-    return dist
+import sys
 
 
 def generate_iteration_msg(ori_msg, iteration, steps):
@@ -65,8 +59,11 @@ class Loggers(object):
         self.logger.propagate = False
 
     def format_info(self, msg, iteration=None, steps=None):
-        dist = _get_distributed_backend()
-        if dist.is_initialized():
+        # CPU-only managers also use this logger. Importing torch here loads
+        # accelerator libraries in every Ray actor. Training initializes the
+        # distributed module itself; look it up on each call to support late init.
+        dist = sys.modules.get("torch.distributed")
+        if dist is not None and dist.is_initialized():
             if int(os.getenv("RANK", dist.get_rank())) == int(os.getenv("WORLD_SIZE", dist.get_world_size())) - 1:
                 format_msg = handle_msg(msg, iteration, steps)
                 self.logger.info(format_msg)

@@ -36,6 +36,10 @@ setup(
     version='5.0.0',
     packages=find_packages(),
     install_requires=parse_requirements('requirements.txt'),
+    extras_require={
+        'streaming': ['pyarrow>=21.0.0', 'fsspec>=2025.10.0'],
+        'streaming-s3': ['s3fs>=2025.10.0'],
+    },
     classifiers=[
         'Programming Language :: Python :: 3',
         'License :: OSI Approved :: MIT License',
