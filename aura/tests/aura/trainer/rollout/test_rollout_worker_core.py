@@ -57,7 +57,9 @@ class TestRolloutWorkerUtils(unittest.TestCase):
                 self.args = args
                 self.kwargs = kwargs
 
-            def __call__(self, cls_or_func):
+            def __call__(self, cls_or_func=None, **options):
+                if cls_or_func is None:
+                    return type(self)(**options)
                 if isinstance(cls_or_func, type):
                     class WrappedClass(cls_or_func):
                         pass
@@ -70,6 +72,7 @@ class TestRolloutWorkerUtils(unittest.TestCase):
                     return cls_or_func
 
         self.mock_ray.remote = MockRayRemote()
+        self.mock_ray.method = lambda **kwargs: (lambda method: method)
         self.mock_ray.get = mock.MagicMock(return_value=0)
 
         # Replace modules with mocks to avoid import errors
@@ -460,7 +463,8 @@ class TestRolloutWorkerCore(TestRolloutWorkerUtils):
         self.rollout_worker.write_file = mock_write_file
 
         # Call the method
-        self.rollout_worker.handle_full_batch_trajectories(indexes, start_time, resharding_to_infer, trajectories)
+        with patch("aura.trainer.rollout.rollout_worker.app_stats.print"):
+            self.rollout_worker.handle_full_batch_trajectories(indexes, start_time, resharding_to_infer, trajectories)
 
         # Verify results
         # (Implementation may bypass _transform_agent_trajectories depending on runtime mode/mocks)

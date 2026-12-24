@@ -56,7 +56,9 @@ class TestRolloutWorkerUtils(unittest.TestCase):
                 self.args = args
                 self.kwargs = kwargs
 
-            def __call__(self, cls_or_func):
+            def __call__(self, cls_or_func=None, **options):
+                if cls_or_func is None:
+                    return type(self)(**options)
                 if isinstance(cls_or_func, type):
                     class WrappedClass(cls_or_func):
                         pass
@@ -69,6 +71,7 @@ class TestRolloutWorkerUtils(unittest.TestCase):
                     return cls_or_func
 
         self.mock_ray.remote = MockRayRemote()
+        self.mock_ray.method = lambda **kwargs: (lambda method: method)
         self.mock_ray.get = mock.MagicMock(return_value=0)
 
         # Replace modules with mocks to avoid import errors

@@ -25,6 +25,7 @@ import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
 from aura.trainer.rollout.rollout_worker import RolloutWorker
 from aura.trainer.rollout.rollout_executor import OneStepOffRolloutExecutor
 from aura.trainer.rollout.fully_async_rollout_executor import FullyAsyncRolloutExecutor
@@ -78,6 +79,9 @@ def _create_rollout_worker(rollout_config, agent_service, infer_service, generat
     """
     replay_kwargs = {"replay_config": replay_config} if replay_config is not None else {}
     return RolloutWorker.options(
+        **({"runtime_env": {"env_vars": {
+            "TORCH_DEVICE_BACKEND_AUTOLOAD": "0", "ACCELERATE_USE_CPU": "true"}}}
+           if rollout_config.train_backend == "verl" else {}),
         scheduling_strategy=NodeAffinitySchedulingStrategy(
             node_id=ray.get_runtime_context().node_id,
             soft=False,
@@ -107,7 +111,7 @@ def _create_rollout_worker(rollout_config, agent_service, infer_service, generat
     )
 
 
-def _create_rollout_controller(rollout_config, model_name):
+def _create_rollout_controller(rollout_config, model_name, rollout_worker=None):
     """Build a RolloutController from the rollout config.
 
     Args:
@@ -115,6 +119,7 @@ def _create_rollout_controller(rollout_config, model_name):
         model_name: Name of the inference model.
     """
     return RolloutController(
+        max_queue_size=getattr(rollout_config, "max_queue_size", 256),
         weight_save_dir=rollout_config.weight_save_dir,
         tokenizer_name_or_path=rollout_config.tokenizer_name_or_path,
         trust_remote_code=rollout_config.trust_remote_code,
@@ -124,6 +129,7 @@ def _create_rollout_controller(rollout_config, model_name):
         enable_version_control=rollout_config.enable_version_control,
         use_on_policy=rollout_config.use_on_policy,
         model_name=model_name,
+        **({"rollout_worker": rollout_worker} if rollout_worker is not None else {}),
     )
 
 
@@ -160,6 +166,7 @@ def start_async_rollout_worker(
     ray.get(rollout_worker.wait_init_finished.remote(is_proxy_mode=True))
 
     controller = RolloutController(
+        max_queue_size=generate_config.max_queue_size,
         weight_save_dir=generate_config.weight_save_dir,
         tokenizer_name_or_path=actor_config.tokenizer_name_or_path,
         trust_remote_code=generate_config.trust_remote_code,
@@ -188,7 +195,8 @@ def start_async_rollout_worker(
     logger.info("one step off rollout process successfully!")
 
 
-@ray.remote
+@ray.remote(runtime_env={"env_vars": {
+    "TORCH_DEVICE_BACKEND_AUTOLOAD": "0", "ACCELERATE_USE_CPU": "true"}})
 def start_rollout(rollout_config, agent_service, infer_service):
     """Start the one-step-off rollout worker for verl backends.
 
@@ -197,20 +205,14 @@ def start_rollout(rollout_config, agent_service, infer_service):
         agent_service: Name of the agent service.
         infer_service: Name of the inference service.
     """
-    logger.info(f"{rollout_config=}, {agent_service=}, {infer_service=}")
+    logger.info(f"rollout_config={redact_config(rollout_config)}, {agent_service=}, {infer_service=}")
     from aura.memory.replay.config import replay_ratio
     replay_kwargs = {"replay_config": dict(rollout_config.replay)} if replay_ratio(rollout_config) > 0 else {}
     rollout_worker = _create_rollout_worker(rollout_config, agent_service, infer_service, **replay_kwargs)
     ray.get(rollout_worker.wait_init_finished.remote(is_proxy_mode=True))
 
-    controller = _create_rollout_controller(rollout_config, infer_service)
+    controller = _create_rollout_controller(rollout_config, infer_service, rollout_worker)
     _restore_inference_checkpoint(infer_service)
-    if os.getenv('AURA_PAIRED_RECOVERY') == '1':
-        controller.rollout_server.recovery_receipt = {
-            'path': os.getenv('AURA_RESUME_HF_PATH', ''),
-            'policy_version': max(0, int(os.getenv('RESUME_ITERATION', '-1'))),
-            'loaded_before_ready': True}
-    controller.send_ready_to_train()
 
     executor = OneStepOffRolloutExecutor(
         controller,
@@ -223,11 +225,21 @@ def start_rollout(rollout_config, agent_service, infer_service):
         n_samples_per_prompt=rollout_config.n_samples_per_prompt,
         hybrid_batch_num=rollout_config.hybrid_batch_num,
     )
+    resume_path = os.getenv("AURA_RESUME_HF_PATH", "")
+    resume_version = max(0, int(os.getenv("RESUME_ITERATION", "-1")))
+    if resume_path and resume_version:
+        ray.get(rollout_worker.record_restored_inference_version.remote(resume_version))
+    if os.getenv("AURA_PAIRED_RECOVERY") == "1":
+        controller.rollout_server.recovery_receipt = {
+            "path": resume_path, "policy_version": resume_version, "loaded_before_ready": True,
+        }
+    controller.send_ready_to_train()
     executor.fit()
     logger.info("one step off rollout process successfully!")
 
 
-@ray.remote
+@ray.remote(runtime_env={"env_vars": {
+    "TORCH_DEVICE_BACKEND_AUTOLOAD": "0", "ACCELERATE_USE_CPU": "true"}})
 def start_fully_async_rollout(rollout_config, agent_service, infer_service):
     """Start the fully-async rollout worker with stream-based sample queue.
 
@@ -236,7 +248,7 @@ def start_fully_async_rollout(rollout_config, agent_service, infer_service):
         agent_service: Name of the agent service.
         infer_service: Name of the inference service.
     """
-    logger.info(f"fully_async {rollout_config=}, {agent_service=}, {infer_service=}")
+    logger.info(f"fully_async rollout_config={redact_config(rollout_config)}, {agent_service=}, {infer_service=}")
 
     rollout_worker = _create_rollout_worker(rollout_config, agent_service, infer_service)
     ray.get(rollout_worker.wait_init_finished.remote(is_proxy_mode=True))
@@ -255,8 +267,7 @@ def start_fully_async_rollout(rollout_config, agent_service, infer_service):
             logger.error(f"fully_async failed to inject SampleQueue: {e}", exc_info=True)
             raise
 
-    controller = _create_rollout_controller(rollout_config, infer_service)
-    controller.send_ready_to_train()
+    controller = _create_rollout_controller(rollout_config, infer_service, rollout_worker)
 
     executor = FullyAsyncRolloutExecutor(
         controller,
@@ -269,5 +280,6 @@ def start_fully_async_rollout(rollout_config, agent_service, infer_service):
         n_samples_per_prompt=rollout_config.n_samples_per_prompt,
         hybrid_batch_num=rollout_config.hybrid_batch_num,
     )
+    controller.send_ready_to_train()
     executor.fit()
     logger.info("fully_async rollout process successfully!")

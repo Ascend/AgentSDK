@@ -38,6 +38,7 @@ from aura.base.utils.globals import ROLLOUT_WEIGHTS_PREFIX
 from aura.controllers.rollout_controller.rollout_queue import get_rollout_queue_actor
 from aura.controllers.utils.utils import DEFAULT_SLEEP_TIME
 from aura.data_manager.data_manager import DataManager
+from aura.data_manager.field_mapper import FieldMapper
 from aura.runner.agent_router import AgentRouter
 from aura.runner.infer_adapter.async_server import AsyncServerManager, AsyncServerProxyManager
 from aura.trainer.rollout.trajectory_validation import PromptTooLongError, validate_trajectory_batch
@@ -132,9 +133,15 @@ def get_all_prompt_ids(agent_tasks):
 
 
 def _synchronize_and_collect():
-    torch.npu.empty_cache()
+    # A separated rollout worker only calls a remote inference service. Cache
+    # cleanup must not create a local NPU context in that CPU-only process.
+    npu = getattr(torch, "npu", None)
+    initialized = npu is not None and npu.is_initialized()
+    if initialized:
+        npu.empty_cache()
     gc.collect()
-    torch.npu.synchronize()
+    if initialized:
+        npu.synchronize()
 
 
 def pad_dataproto_to_divisor(tensor_batch: dict, size_divisor: int):
@@ -302,7 +309,11 @@ class RolloutWorker:
     def init_data_manager(self, data_manager):
         return self.data_manager.sync_init_data_manager(data_manager)
 
-    def data_manager_put_experience(self, batch_dict, index):
+    def data_manager_put_experience(self, batch_dict, index, streaming_metadata=None):
+        self.streaming_metadata = streaming_metadata or {}
+        deliveries = [meta.get("_delivery") for meta in self.streaming_metadata.values()]
+        self.streaming_delivery = (deliveries[0] if deliveries
+                                   and all(delivery == deliveries[0] for delivery in deliveries) else None)
         return self.data_manager.put_experience(batch_dict, index)
 
     def init_weight_manager(self, rollout_weight_manager):
@@ -318,14 +329,16 @@ class RolloutWorker:
         resume_iteration = int(os.getenv("RESUME_ITERATION", '-1'))  # Iteration ID restored from the checkpoint.
         if resume_iteration > 0:
             if self.train_backend == "verl":
-                # For a nonzero veRL resume iteration, update only the restored weight version.
-                logger.info(f"=== update model weights version from verl resume iteration {resume_iteration} ===")
-                self.current_weights_version = resume_iteration
-                ray.get(
-                    self.rollout_weight_manager.update_max_version.remote(
-                        add_version_num=(actual_batch_num + resume_iteration)
-                    )
-                )
+                credit = actual_batch_num
+                if self.current_weights_version < resume_iteration:
+                    if getattr(self, "streaming_metadata", None):
+                        await self.restore_weights(resume_iteration)
+                    else:
+                        # Legacy launchers pass only RESUME_ITERATION. Direct checkpoint
+                        # loads already recorded this credit before rollout became ready.
+                        self.current_weights_version = resume_iteration
+                        credit += resume_iteration
+                ray.get(self.rollout_weight_manager.update_max_version.remote(add_version_num=credit))
             else:
                 # For a nonzero MindSpeed-RL resume iteration, update both weights and version.
                 logger.info(f"=== update model weights from msrl resume iteration {resume_iteration} ===")
@@ -334,9 +347,34 @@ class RolloutWorker:
             # On a fresh start, update only the maximum version, not the weights.
             ray.get(self.rollout_weight_manager.update_max_version.remote(add_version_num=actual_batch_num))
 
+    async def restore_weights(self, parameter_version):
+        if type(parameter_version) is not int or parameter_version < 1:
+            raise ValueError("parameter_version must be a positive integer")
+        published = await self.rollout_weight_manager.get_weights_version.remote()
+        if published != parameter_version:
+            raise ValueError("Restored actor weights have not been published at the requested version")
+        if self.rollout_engine.get_weight_offloaded():
+            await self.rollout_engine.wake_up()
+        cache_cleared = await self._load_weights_fully_async(parameter_version)
+        if cache_cleared is False:
+            raise RuntimeError("Restored inference weights require clearing the previous prefix cache")
+        self._restored_weights_ready = True
+        return self.current_weights_version
+
+    async def record_restored_inference_version(self, parameter_version):
+        """Record the checkpoint loaded by the rollout service before dispatch starts."""
+        if self.rollout_engine.get_weight_offloaded():
+            await self.rollout_engine.wake_up()
+        await self.rollout_weight_manager.update_max_version.remote(add_version_num=parameter_version)
+        self.current_weights_version = self.rollout_weight_version = parameter_version
+        self._restored_weights_ready = True
+
     async def _do_update_model_weights(self, actual_batch_num=1):
         start_time = time.time()
-        if self.service_mode == "train" or self.rollout_engine.get_weight_offloaded():
+        if getattr(self, "_restored_weights_ready", False):
+            await self.first_gen_update_model_weights(actual_batch_num)
+            self._restored_weights_ready = False
+        elif self.service_mode == "train" or self.rollout_engine.get_weight_offloaded():
             logger.info("=== hybrid train mode or one step off mode first generation, wake up weights ===")
             await self.rollout_engine.wake_up()
             if not self.is_hybrid_mode():
@@ -355,7 +393,10 @@ class RolloutWorker:
         start_time = time.time()
         service_mode = self.service_mode
         offloaded = self.rollout_engine.get_weight_offloaded()
-        if service_mode == "train" or offloaded:
+        if getattr(self, "_restored_weights_ready", False):
+            await self.first_gen_update_model_weights(actual_batch_num)
+            self._restored_weights_ready = False
+        elif service_mode == "train" or offloaded:
             await self.rollout_engine.wake_up()
             if not self.is_hybrid_mode():
                 await self.first_gen_update_model_weights(actual_batch_num)
@@ -417,6 +458,10 @@ class RolloutWorker:
             indexes.extend(index)
 
         for task in tasks:
+            metadata = getattr(self, "streaming_metadata", {}).get(task["id"])
+            if metadata:
+                task.update({key: value for key, value in metadata.items() if key != "_delivery"})
+                continue
             if "sample_uid" in task:
                 # Identical source rows remain distinct prompts; N trajectories share the source-row identity.
                 identity = task["sample_uid"]
@@ -471,7 +516,9 @@ class RolloutWorker:
         rollout_queue_actor = get_rollout_queue_actor()
         rollout_queue_actor.add_abort_queue.remote(task)
 
-    async def stream_generate_trajectories(self, agent_tasks, agent_router, mode="Text", concurrency=64):
+    async def stream_generate_trajectories(
+        self, agent_tasks, agent_router, mode="Text", concurrency=64, with_task_ids=False,
+    ):
         """Return completed task results in real-time streaming mode"""
         semaphore = asyncio.Semaphore(concurrency)
 
@@ -504,16 +551,20 @@ class RolloutWorker:
                     )
             raise Exception(f"generate_agent_trajectory Task failed after {self.retry_limit} retries.")
 
-        futures = [asyncio.create_task(worker_with_retry(task)) for task in agent_tasks]
+        async def run_task(task):
+            result = await worker_with_retry(task)
+            if result is None and mode == "Token":
+                raise ValueError("Missing trajectory in a trajectory-level GRPO batch")
+            return (task.task_id, result) if with_task_ids else result
+
+        futures = [asyncio.create_task(run_task(task)) for task in agent_tasks]
         try:
             for future in asyncio.as_completed(futures):
                 try:
-                    result = await future
-                    if result is None and mode == "Token":
-                        raise ValueError("Missing trajectory in a trajectory-level GRPO batch")
-                    logger.info(">>> get worker future")
-                    yield result
+                    yield await future
                 except Exception as e:
+                    if with_task_ids:
+                        raise RuntimeError("Streaming rollout task failed; source batch was not committed") from e
                     logger.error(f"Task failed: {e}")
                     if mode == "Token":
                         raise RuntimeError("Rollout group failed; refusing partial or dummy GRPO training") from e
@@ -601,7 +652,8 @@ class RolloutWorker:
 
         json_save_data(trajectories, "trajectories_before_sort", self.iteration)
 
-        trajectories.sort(key=lambda x: x["idx"])
+        from aura.trainer.rollout.trajectory_validation import trajectory_sort_key
+        trajectories.sort(key=trajectory_sort_key)
 
         self.stepwise_normalization(trajectories)
 
@@ -622,6 +674,8 @@ class RolloutWorker:
         self.add_output_for_verl(final_gen_batch_output, responses, outputs)
         self.add_output_for_msrl(responses, input_ids, outputs)
 
+        if getattr(self, "streaming_delivery", None) is not None:
+            outputs["_streaming_delivery"] = self.streaming_delivery
         if self._replay_config is not None:
             if self._replay_generation_version != self.current_weights_version:
                 raise RuntimeError("Weights changed during replay generation; refusing ambiguous behavior policy")
@@ -748,19 +802,51 @@ class RolloutWorker:
             traj_groups, all_prompt_ids, concurrency, indexes, start_time, resharding_to_infer
         )
 
+    async def streaming_batches_generate_sequences(
+        self, agent_tasks, agent_router, indexes, start_time, resharding_to_infer, actual_batch_num,
+    ):
+        from aura.data_manager.streaming_rollout import OrderedRolloutBatches
+
+        collector = OrderedRolloutBatches({index: self.streaming_metadata[index] for index in indexes})
+        if len(collector.batches) != actual_batch_num:
+            raise ValueError("Streaming rollout source batch count does not match actual_batch_num")
+        mode = "Step" if self.use_stepwise_advantage else "Token"
+        result_stream = self.stream_generate_trajectories(
+            agent_tasks, agent_router, mode=mode, concurrency=max(1, len(agent_tasks) // actual_batch_num),
+            with_task_ids=True,
+        )
+        try:
+            async for task_id, trajectory in result_stream:
+                for batch in collector.add(task_id, trajectory):
+                    self.streaming_delivery = batch["delivery"]
+                    trajectories = collector.trajectories(batch, generate_dummy_trajectory)
+                    self.handle_full_batch_trajectories(
+                        list(batch["metadata"]), start_time, resharding_to_infer, trajectories,
+                    )
+                    start_time = time.time()
+            collector.finish()
+        finally:
+            await result_stream.aclose()
+
     async def generate_sequences(self, actual_batch_num=1):
         resharding_to_infer = await self._do_update_model_weights(actual_batch_num)
         if self._replay_config is not None:
             self._replay_generation_version = self.current_weights_version
-        tasks, indexes, start_time = self.get_data_for_generation()
-        agent_tasks, agent_router = await self.get_agents(tasks)
-        self.terminate_trajectories = 0
-        await self.multi_batches_generate_sequences(
-            agent_tasks, agent_router, indexes, start_time, resharding_to_infer, actual_batch_num
-        )
-        await agent_router.clear_cache(self.agent_service)
-        await self._do_offload_model_weights()
-        return actual_batch_num
+        agent_router = None
+        try:
+            tasks, indexes, start_time = self.get_data_for_generation()
+            agent_tasks, agent_router = await self.get_agents(tasks)
+            self.terminate_trajectories = 0
+            streaming = any(meta.get("_delivery") for meta in getattr(self, "streaming_metadata", {}).values())
+            generate = self.streaming_batches_generate_sequences if streaming else self.multi_batches_generate_sequences
+            await generate(agent_tasks, agent_router, indexes, start_time, resharding_to_infer, actual_batch_num)
+            return len(indexes) // self.global_batch_size if streaming else actual_batch_num
+        finally:
+            try:
+                if agent_router is not None:
+                    await agent_router.clear_cache(self.agent_service)
+            finally:
+                await self._do_offload_model_weights()
 
     def write_file(self, data_dict, prefix):
         # Convert tensor to string
@@ -778,6 +864,7 @@ class RolloutWorker:
         add_iter = {"iteration": self.iteration, f"{prefix}": data_dict}
         data_str = convert_to_string(add_iter)
         # Write dictionary to JSON file
+        os.makedirs(self.traj_output_path, exist_ok=True)
         with open(os.path.join(self.traj_output_path, f'rollout_{prefix}_{self.perf_timestamp}.json'), 'a') as f:
             # Save with indent=4 formatting
             # noinspection PyTypeChecker
@@ -802,7 +889,8 @@ class RolloutWorker:
         trajectories = await agent_router.generate_trajectories(agent_tasks, mode='Token')
         await self._do_offload_model_weights()
 
-        trajectories.sort(key=lambda x: x["idx"])
+        from aura.trainer.rollout.trajectory_validation import trajectory_sort_key
+        trajectories.sort(key=trajectory_sort_key)
 
         keys_to_remove = {"prompt_tokens", "response_tokens", "response_masks"}
         trajectories_without_remove_keys = [
@@ -878,50 +966,19 @@ class RolloutWorker:
 
         metrics = self.run_trajectories_perf_metric(trajectories)
 
-        # reverse the list and create tensors, pad, then flip to achieve left padding
-        prompts_batch = torch.nn.utils.rnn.pad_sequence(
-            [torch.flip(i, dims=[0]) for i in all_initial_tokens_list],
-            batch_first=True,
-            padding_value=self.tokenizer.pad_token_id,
-        ).flip(dims=[1])
-
-        response_batch = torch.nn.utils.rnn.pad_sequence(
+        tensor_batch = FieldMapper.convert_rollout_tokens(
+            all_initial_tokens_list,
             all_response_tokens_list,
-            batch_first=True,
-            padding_value=self.tokenizer.pad_token_id,
+            all_masks_list,
+            all_prompt_ids,
+            self.tokenizer.pad_token_id,
+            rollout_log_probs=None if cancel_logprobs else all_logprobs_list,
         )
 
-        input_ids_list = torch.concat([prompts_batch, response_batch], dim=1)
-
-        prompt_length_list = []
-        for prompt in all_initial_tokens_list:
-            prompt_length_list.append(torch.tensor([len(prompt)]))
-
-        traj_mask = torch.nn.utils.rnn.pad_sequence(all_masks_list, batch_first=True, padding_value=0)
-        trajectory_batch = torch.concat([prompts_batch, response_batch], dim=1)
-        attention_mask = torch.where(trajectory_batch != self.tokenizer.pad_token_id, 1, 0)
-
-        # Compute position_ids
-        position_ids = (torch.cumsum(attention_mask, dim=1) - 1) * attention_mask
-
         # Place all rewards to last response token
-        score_batch = torch.zeros_like(response_batch, dtype=torch.float32)
-
-        prompt_length = prompts_batch.shape[1]
-        valid_response_length_sequences = attention_mask[:, prompt_length:].sum(dim=-1)
-
-        for i, traj_score in enumerate(traj_scores):
-            last_valid_idx = valid_response_length_sequences[i] - 1
-            if 0 <= last_valid_idx < score_batch.shape[1]:
-                score_batch[i, last_valid_idx] = traj_score
-
-        rollout_log_probs_batch = None
-        if not cancel_logprobs:
-            rollout_log_probs_batch = torch.nn.utils.rnn.pad_sequence(
-                all_logprobs_list,
-                batch_first=True,
-                padding_value=0.0,
-            )
+        score_batch = torch.zeros_like(tensor_batch["responses"], dtype=torch.float32)
+        prompt_width = tensor_batch["prompts"].shape[1]
+        valid_response_length_sequences = tensor_batch["attention_mask"][:, prompt_width:].sum(dim=-1)
 
         if self.use_stepwise_advantage:
             step_index = 0
@@ -937,19 +994,7 @@ class RolloutWorker:
                 last_valid_idx = valid_response_length_sequences[i] - 1
                 if 0 <= last_valid_idx < score_batch.shape[1]:
                     score_batch[i, last_valid_idx] = traj_score
-        tensor_batch = {
-            "input_ids": input_ids_list,  # no padding, varying lengths
-            "prompt_length": prompt_length_list,  # prompt length
-            "attention_mask": attention_mask,
-            "position_ids": position_ids,
-            "responses": response_batch,  # right padded
-            "prompts": prompts_batch,  # left padded
-            "token_level_scores": score_batch,  # right padded, only the length position has a score, others are 0
-            "traj_mask": traj_mask,  # same shape as responses, right padded with 0
-            "prompt_ids": all_prompt_ids,
-        }
-        if not cancel_logprobs:
-            tensor_batch["rollout_log_probs"] = rollout_log_probs_batch
+        tensor_batch["token_level_scores"] = score_batch
 
         self.visualize_trajectory(tensor_batch)
 
@@ -1109,6 +1154,11 @@ class RolloutWorker:
             )
 
         _synchronize_and_collect()
+        # All inference RPCs completed and transfers are synchronized. Retain
+        # the immutable version files without retaining their CPU read cache.
+        from aura.base.utils.checkpoint_io import release_directory_cache
+
+        release_directory_cache(weights_path, ".safetensors")
         self.current_weights_version = weights_version
         logger.info(
             f"|perf-stat|rollout| infer update_weights done, cost: {time.time() - start_time}, "
@@ -1262,6 +1312,7 @@ class RolloutWorker:
             f"new_version={self.current_weights_version}, "
             f"staleness_reset_to={self.staleness_samples} (in-flight stale samples)"
         )
+        return cache_cleared
 
     async def update_model_weights_fully_async(self, actual_batch_num=1):
         self.rollout_weight_manager.update_max_version.remote(add_version_num=actual_batch_num)

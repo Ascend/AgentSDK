@@ -8,6 +8,12 @@ class PromptTooLongError(ValueError):
     """A deterministic input error; retrying generation cannot repair it."""
 
 
+def trajectory_sort_key(trajectory):
+    """Order numeric task IDs by value and preserve opaque replay IDs such as 0/1."""
+    idx = str(trajectory["idx"])
+    return (0, int(idx)) if idx.isdecimal() else (1, idx)
+
+
 def validate_group_ids(prompt_ids, n_samples, expected_size=None):
     if not isinstance(n_samples, int) or n_samples < 1:
         raise ValueError("n_samples must be a positive integer")

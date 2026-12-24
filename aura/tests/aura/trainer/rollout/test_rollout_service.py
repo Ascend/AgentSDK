@@ -43,12 +43,15 @@ class TestRolloutService(unittest.TestCase):
         for module_name in module_names:
             if module_name in sys.modules:
                 self.original_modules[module_name] = sys.modules[module_name]
+        self.addCleanup(self._restore_modules)
 
         self.mock_ray = MagicMock()
         self.mock_ray.get.return_value = None
         self.mock_ray.get_runtime_context.return_value.node_id = "test_node_id"
         # Make @ray.remote just return the original function!
-        self.mock_ray.remote.side_effect = lambda func: func
+        self.mock_ray.remote.side_effect = lambda target=None, **options: (
+            target if target is not None else lambda function: function
+        )
         sys.modules['ray'] = self.mock_ray
 
         mock_ray_util = MagicMock()
@@ -120,6 +123,7 @@ class TestRolloutService(unittest.TestCase):
         sys.modules['aura.controllers.rollout_controller.sample_queue'] = self.mock_sample_queue
 
         # Import target module, then patch key symbols on module object to avoid stale imports.
+        sys.modules.pop('aura.trainer.rollout.rollout_service', None)
         self.rollout_service = importlib.import_module('aura.trainer.rollout.rollout_service')
         self.rollout_service.ray = self.mock_ray
         self.rollout_service.NodeAffinitySchedulingStrategy = self.mock_node_affinity
@@ -128,7 +132,7 @@ class TestRolloutService(unittest.TestCase):
         self.rollout_service.FullyAsyncRolloutExecutor = self.mock_fully_async_executor_cls
         self.rollout_service.RolloutController = self.mock_controller_cls
 
-    def tearDown(self):
+    def _restore_modules(self):
         """Clean up test environment"""
         mock_modules = ['mindspeed_rl', 'mindspeed_rl.utils', 'mindspeed_rl.utils.utils', 'verl',
                         'ray', 'ray.util', 'ray.util.scheduling_strategies',
