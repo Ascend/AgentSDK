@@ -299,6 +299,11 @@ class TestDispatchActor(unittest.TestCase):
         mock_sync_send.return_value = {"status": "ok"}
         await self.actor.notify_weights_update("/weights/iter_0000001")
 
+    async def test_failed_weight_notification_is_not_silently_accepted(self):
+        mock_sync_send.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "weight notification failed"):
+            await self.actor.notify_weights_update("/weights/iter_0000001")
+
 
 # ---------------------------------------------------------------------------
 # Wrap all async test methods so they can run under unittest

@@ -17,6 +17,8 @@
 # -------------------------------------------------------------------------
 import io
 import json
+import ctypes
+import gc
 import os
 import shutil
 import threading
@@ -30,6 +32,8 @@ import torch
 from fastapi import FastAPI
 
 from aura.base.log.loggers import Loggers
+from aura.base.utils.globals import ROLLOUT_WEIGHTS_PREFIX
+from aura.data_manager.streaming_config import option, streaming_enabled, streaming_options
 from aura.base.utils.http_server import start_server
 from aura.controllers.train_controller.dispatch_actor import DispatchActor
 from aura.controllers.train_controller.train_server import TrainServer
@@ -65,12 +69,17 @@ class TrainController:
         initialize_rollout_dataloader,
         consumed_train_samples,
         data_optimized,
+        resume_iteration=None,
+        local_weight_export=False,
+        inference_export_options=None,
     ) -> None:
         self.dispatch_actor = None
         self.train_server = None
         self.weight_update_actor = None
 
         self.actor_worker = actor_worker
+        self.local_weight_export = local_weight_export
+        self.inference_export_options = inference_export_options or {}
         self.timing_training_unit = []
         self.initialization_timeout = MAX_TIMEOUT
 
@@ -87,6 +96,7 @@ class TrainController:
         self.initialize_rollout_dataloader = initialize_rollout_dataloader
         self.consumed_train_samples = consumed_train_samples
         self.data_optimized = data_optimized
+        self.resume_iteration = resume_iteration
         self.replay_demand_mode = False
         self.replay_queue_timeout = 120.0
         self._replay_credit_pending = False
@@ -99,12 +109,34 @@ class TrainController:
         self.initialize_dispatch()
         self.initialize_train_server()
         self.initialize_weight_updater()
+        # Dispatch now owns its tokenizer. Return freed initialization and
+        # serialization buffers from this CPU coordinator's allocator arenas.
+        gc.collect()
+        if os.name == "posix":
+            trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+            if trim is not None:
+                trim.argtypes = [ctypes.c_size_t]
+                trim.restype = ctypes.c_int
+                trim(0)
 
-    def initialize_rollout(self):
+    def initialize_rollout(self, resume_parameter_version=0):
+        self.clean_train_updated_weights()
+        if resume_parameter_version:
+            self.update_rollout_weights(resume_parameter_version)
+            self.restore_rollout_weights(resume_parameter_version)
         if not self.replay_demand_mode:
             self.send_initial_batch_groups_to_rollout()
         self.unlock_rollout_unit()
-        self.clean_train_updated_weights()
+
+    def restore_rollout_weights(self, parameter_version):
+        response = requests.post(
+            f"{DEFAULT_URL_METHOD}://{self.rollout_server_addr}/rollout/restore_weights",
+            json={"parameter_version": parameter_version}, timeout=self.initialization_timeout,
+        )
+        response.raise_for_status()
+        restored_version = response.json().get("parameter_version")
+        if type(restored_version) is not int or restored_version != parameter_version:
+            raise RuntimeError("Inference did not confirm the restored parameter version")
 
     def enable_replay_demand(self, timeout):
         """Issue one generation credit only when the mixer needs an online batch."""
@@ -147,9 +179,31 @@ class TrainController:
         logger.info(f">>> start to export weights, iteration={iteration}...")
         start_time = time.time()
         weights_path = self._create_weight_dir(iteration)
-        self.weight_update_actor.update_weights_to_file.remote(weight_save_dir=str(weights_path), iteration=iteration)
+        export_ref = None
+        if self.local_weight_export:
+            # The caller already owns the verl worker group. Register completion
+            # tracking first, then retain its original dispatch/collect/retry RPC.
+            # Ray handles carry method signatures that can import tensor backends;
+            # none of the model worker handles need to enter the tracking actor.
+            should_export = ray.get(self.weight_update_actor.begin_weights_update.remote(
+                str(weights_path), iteration, len(self.actor_worker._workers)
+            ))
+            if should_export:
+                self.actor_worker.prepare_infer_params_to_cpu(str(weights_path), **self.inference_export_options)
+        else:
+            export_ref = self.weight_update_actor.update_weights_to_file.remote(
+                weight_save_dir=str(weights_path), iteration=iteration
+            )
         while not ray.get(self.weight_update_actor.update_weights_finished.remote()):
+            if export_ref is not None:
+                completed, _ = ray.wait([export_ref], timeout=0)
+                if completed:
+                    # A worker failure may prevent all shard callbacks. Do not
+                    # poll forever while the export RPC has already failed.
+                    ray.get(completed)
             time.sleep(DEFAULT_SLEEP_TIME)
+        if export_ref is not None:
+            ray.get(export_ref)
         logger.info(f">>> finish export weights, iteration={iteration}, cost: {time.time() - start_time}")
 
     def enable_replay_recovery(self):
@@ -243,6 +297,27 @@ class TrainController:
             shutil.rmtree(old_path)
 
     def initialize_dispatch(self):
+        actor_kwargs = {}
+        if streaming_enabled(self.data_loader):
+            iteration = self.resume_iteration if self.resume_iteration is not None else self.actor_worker.get_iteration()
+            actor_kwargs["resume_iteration"] = iteration
+            tokenizer_path = option(self.data_loader, "tokenizer_name_or_path")
+            if tokenizer_path:
+                from transformers import AutoTokenizer
+                from aura.data_manager.cpu_tokenizer import CpuTokenizer
+
+                tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, trust_remote_code=False)
+                snapshot = CpuTokenizer.from_tokenizer(tokenizer)
+                if snapshot is not None:
+                    actor_kwargs["tokenizer"] = snapshot
+            if iteration:
+                directory = option(streaming_options(self.data_loader), "checkpoint_dir")
+                if not directory:
+                    raise ValueError("Streaming resume requires data_loader.checkpoint_dir")
+                path = Path(directory) / f"step_{iteration}.pt"
+                # Dispatcher has hard affinity to this node. Native PyTorch
+                # checkpoint I/O stays in the trainer that already owns PyTorch.
+                actor_kwargs["resume_state"] = torch.load(path, map_location="cpu", weights_only=False)
         self.dispatch_actor = create_actor(
             name="dispatch",
             cls=DispatchActor,
@@ -252,6 +327,10 @@ class TrainController:
                 'scheduling_strategy': NodeAffinitySchedulingStrategy(
                     node_id=ray.get_runtime_context().node_id, soft=False
                 ),  # Compulsory strong affinity
+                # Streaming dispatch only reads/collates CPU data and sends it
+                # over HTTP. Keep accelerator initialization in model workers.
+                **({'runtime_env': {'env_vars': {'TORCH_DEVICE_BACKEND_AUTOLOAD': '0', 'USE_TORCH': '0'}}}
+                   if streaming_enabled(self.data_loader) else {}),
             },
             actor_args=(
                 self.n_samples_per_prompt,
@@ -264,6 +343,7 @@ class TrainController:
                 self.data_optimized,
                 self.rollout_server_addr,
             ),
+            actor_kwargs=actor_kwargs,
         )
         ray.get(self.dispatch_actor.init_done.remote())
         logger.info(">>> dispatch actor create success")
@@ -274,7 +354,7 @@ class TrainController:
             cls=WeightUpdateActor,
             namespace=TRAIN_CONTROLLER_NAMESPACE,
             options={"num_cpus": MAX_CPUS},
-            actor_args=(self.dispatch_actor, self.actor_worker),
+            actor_args=(self.dispatch_actor, None if self.local_weight_export else self.actor_worker),
         )
         ray.get(self.weight_update_actor.init_done.remote())
         logger.info(">>> weight update actor create success")
@@ -299,6 +379,7 @@ class TrainController:
             max_queue_size=self.max_queue_size,
             global_batch_size=self.global_batch_size,
             n_samples_per_prompt=self.n_samples_per_prompt,
+            **({"streaming": True} if streaming_enabled(self.data_loader) else {}),
         )
 
         app = FastAPI()
@@ -328,10 +409,11 @@ class TrainController:
             self.request_online_batch()
             self.wait_for_online_batch()
         logger.info("waiting next training batch ...")
-        deadline = time.monotonic() + self.replay_queue_timeout
         while not self.replay_demand_mode and not self.training_batch_queue_ready():
-            if self.replay_demand_mode and time.monotonic() >= deadline:
-                raise TimeoutError("Timed out waiting for replay's requested online batch")
+            if streaming_enabled(self.data_loader):
+                error = ray.get(self.dispatch_actor.get_streaming_error.remote())
+                if error:
+                    raise RuntimeError(error)
             time.sleep(DEFAULT_SLEEP_TIME)
 
         logger.info(">>> start to get a mini batch ....")
@@ -365,8 +447,20 @@ class TrainController:
         return outputs, metric
 
     def finish_training_iteration(self, iteration: int):
+        if streaming_enabled(self.data_loader):
+            ray.get(self.dispatch_actor.commit_streaming_state.remote(iteration))
+            # A refill triggered by queue consumption may have run before this
+            # acknowledgement returned dispatch credit (especially capacity=1).
+            self.dispatch_actor.send_batch_groups.remote(1)
         self.timing_training_unit.append(time.time())
         self.dispatch_actor.set_current_training_iter.remote(iteration + 1)
+
+    def save_streaming_checkpoint(self, iteration: int):
+        if streaming_enabled(self.data_loader):
+            state = ray.get(self.dispatch_actor.get_streaming_checkpoint_state.remote(iteration))
+            buffer = io.BytesIO()
+            torch.save(state, buffer)
+            ray.get(self.dispatch_actor.save_streaming_checkpoint.remote(iteration, buffer.getvalue()))
 
     def wait_for_rollout_quit(self):
         while True:
@@ -377,6 +471,8 @@ class TrainController:
             time.sleep(DEFAULT_SLEEP_TIME)
 
     def finish_training(self):
+        if self.weight_update_actor is not None:
+            ray.get(self.weight_update_actor.wait_for_pending_exports.remote())
         ray.get(self.dispatch_actor.shutdown.remote())
         self.wait_for_rollout_quit()
         logger.info("stop rollout succeed")
@@ -389,9 +485,18 @@ class TrainController:
         logger.info("stop weight update actor succeed")
 
     def clean_train_updated_weights(self) -> None:
-        # Check if the directory exists
-        if os.path.exists(self.weight_save_dir) and os.path.isdir(self.weight_save_dir):
-            # Iterate through the two subfolders inside 'rollout'
-            for root, dirs, files in os.walk(self.weight_save_dir):
-                for file in files:
-                    os.remove(os.path.join(root, file))
+        # The default trainer checkpoint directory is nested under weight_save_dir.
+        # Only remove generated export directories, never arbitrary descendants.
+        if os.path.islink(self.weight_save_dir):
+            return
+        roots = ((self.weight_save_dir, "iter_"),
+                 (os.path.join(self.weight_save_dir, ROLLOUT_WEIGHTS_PREFIX.lstrip("/")), "weights_"))
+        for root, prefix in roots:
+            if os.path.islink(root) or not os.path.isdir(root):
+                continue
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    suffix = entry.name.removeprefix(prefix)
+                    if (entry.name.startswith(prefix) and suffix.isascii() and suffix.isdecimal()
+                            and entry.is_dir(follow_symlinks=False)):
+                        shutil.rmtree(entry.path)

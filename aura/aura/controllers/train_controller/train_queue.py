@@ -26,7 +26,8 @@ class TrainQueue:
             self,
             max_queue_size: int,
             global_batch_size: int,
-            n_samples_per_prompt: int
+            n_samples_per_prompt: int,
+            bounded: bool = False
     ):
         self.logger = Loggers(__name__).get_logger()
         self.queue = deque()
@@ -34,7 +35,10 @@ class TrainQueue:
 
         self.n_samples_per_prompt = n_samples_per_prompt
         self.global_batch_size = global_batch_size
-        self.max_queue_len = max_queue_size * global_batch_size * n_samples_per_prompt
+        self.bounded = bounded
+        if bounded and (type(max_queue_size) is not int or max_queue_size < 1):
+            raise ValueError("Streaming training max_queue_size must be positive")
+        self.max_queue_len = max_queue_size if bounded else max_queue_size * global_batch_size * n_samples_per_prompt
 
         self.timeout = MAX_TIMEOUT
         self.sleep_time = DEFAULT_SLEEP_TIME
@@ -42,12 +46,17 @@ class TrainQueue:
 
     def add_minibatch(self, outputs, metric) -> bool:
         """
-        Always enqueues the batch.  Returns False if, *after* enqueueing,
-        the queue's length has reached or exceeded max_queue_len.
+        Legacy mode appends and uses the historical sample-scaled soft limit.
+        Bounded mode counts batches and rejects excess; the server waits for
+        admission before calling this method. False means the queue is full.
         """
+        if self.bounded and len(self.queue) >= self.max_queue_len:
+            raise OverflowError("Training queue is full; await admission before enqueueing")
         self.queue.append(outputs)
         self.metric_queue.append(metric)
 
+        if self.bounded:
+            return len(self.queue) < self.max_queue_len
         if len(self.queue) > self.max_queue_len:
             self.logger.warning(f"Queue size {len(self.queue)} exceeded max_queue_len={self.max_queue_len}")
             return False

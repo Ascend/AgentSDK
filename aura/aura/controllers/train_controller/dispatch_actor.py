@@ -15,17 +15,23 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
+from __future__ import annotations
+
 import asyncio
+import copy
 from collections import deque
 from dataclasses import dataclass
 from threading import Lock
-from typing import List, Dict
+from typing import TYPE_CHECKING, List, Dict
 
 import aiohttp
 import ray
-import torch
+
+if TYPE_CHECKING:
+    import torch
 
 from aura.base.log.loggers import Loggers
+from aura.data_manager.streaming_config import set_option, streaming_enabled
 from aura.controllers.utils.async_http import async_send_batch
 from aura.controllers.utils.http_status import HTTP_OK_200
 from aura.controllers.utils.sync_http import sync_send
@@ -54,6 +60,9 @@ class DispatchActor:
         consumed_train_samples,
         data_optimized,
         rollout_server_addr,
+        resume_iteration=None,
+        resume_state=None,
+        tokenizer=None,
     ):
         self.logger = Loggers(__name__).get_logger()
         self.failed_groups = deque()
@@ -71,13 +80,29 @@ class DispatchActor:
         self.total_prompts_for_rollout_unit = 0
         self.total_prompts_for_training = self.global_batch_size * train_iters
 
-        self.train_data_iters, _, _ = initialize_train_dataloader(
-            data_loader, validate_num_samples, consumed_train_samples
-        )
+        self.streaming = streaming_enabled(data_loader)
+        if self.streaming:
+            # Sampling belongs to rl_config, not MegatronConfig. Include the
+            # actual runtime value in the reader's persisted semantic identity.
+            reader_config = copy.copy(data_loader)
+            set_option(reader_config, "n_samples_per_prompt", n_samples_per_prompt)
+            self.train_data_iters, _, _ = initialize_train_dataloader(
+                reader_config, validate_num_samples, consumed_train_samples, resume_step=resume_iteration,
+                **({"resume_state": resume_state} if resume_state is not None else {}),
+                **({"tokenizer": tokenizer} if tokenizer is not None else {}),
+            )
+            self.streaming_send_lock = asyncio.Lock()
+        else:
+            self.train_data_iters, _, _ = initialize_train_dataloader(
+                data_loader, validate_num_samples, consumed_train_samples
+            )
         self.data_optimized = data_optimized
         self.rollout_server_addr = rollout_server_addr
 
         self.data_iter_end = False
+        self.streaming_error = None
+        self.streaming_input_error = None
+        self.train_iters = train_iters
         self._recovery_paused = False
         self._active_sends = 0
         self._prompt_cursor = None
@@ -162,21 +187,54 @@ class DispatchActor:
             self.session = aiohttp.ClientSession()
 
     def _get_from_failed_groups(self):
+        if self.streaming:
+            return self.failed_groups.popleft()
         return self.failed_groups.pop()
 
     def _get_from_data_iters(self):
+        if self.streaming and self.streaming_input_error:
+            raise RuntimeError(self.streaming_input_error)
         batch = None
         try:
             batch = next(self._prompt_cursor if self._prompt_cursor is not None else self.train_data_iters)
+            if self.streaming:
+                batch["_streaming_delivery"] = {
+                    "stream": self.train_data_iters.loader.dataset.source.source_id,
+                    "sequence": self.train_data_iters.step,
+                }
+                for metadata in batch["_streaming_meta"]:
+                    metadata["_delivery"] = batch["_streaming_delivery"]
         except StopIteration:
             self.logger.warning(">>> rollout data iter end")
             self.data_iter_end = True
+            if self.streaming and self.train_data_iters.step < self.train_iters:
+                self.streaming_input_error = (
+                    f"Streaming input exhausted after {self.train_data_iters.step} batches; "
+                    f"train_iters={self.train_iters} requires more complete batches"
+                )
+        except Exception as error:
+            if self.streaming:
+                self.data_iter_end = True
+                # Preserve a terminal error for the trainer's existing polling
+                # path; do not turn a failed remote refill into an endless wait.
+                # Keep arbitrary source contents/credentials out of this RPC.
+                self.streaming_input_error = (
+                    f"Streaming source failed ({type(error).__name__}) while reading the next batch; "
+                    "see the original dispatcher exception"
+                )
+            raise
         return batch
 
     def _get_batch_groups_remote(self, n_groups):
         groups: List[Dict[str, torch.Tensor]] = []
         for _ in range(n_groups):
             failed_num = len(self.failed_groups)
+            if self.streaming and not failed_num:
+                if self.train_data_iters.step >= self.train_iters:
+                    self.data_iter_end = True
+                    break
+                if len(self.train_data_iters.pending_states) >= self.train_data_iters.max_pending_batches:
+                    break  # Credit is replenished by commit, without advancing the cursor.
             batch = self._get_from_failed_groups() if failed_num > 0 else self._get_from_data_iters()
             if batch is None:
                 break
@@ -185,6 +243,15 @@ class DispatchActor:
 
     async def _do_batch_groups_send_remote(self, groups):
         url = f"{DEFAULT_URL_METHOD}://{self.rollout_server_addr}/rollout/send_batch"
+        if self.streaming:
+            results = []
+            for group in groups:
+                result = await async_send_batch(group, url, session=self.session)
+                results.append(result)
+                if int((result or {}).get("status") or 0) != HTTP_OK_200:
+                    results.extend([None] * (len(groups) - len(results)))
+                    break
+            return results
         tasks = [async_send_batch(g, url, session=self.session) for g in groups]
         return await asyncio.gather(*tasks, return_exceptions=False)
 
@@ -207,8 +274,19 @@ class DispatchActor:
             return 0
 
         await self._create_session()
-        results = await self._do_batch_groups_send_remote(groups)
+        try:
+            results = await self._do_batch_groups_send_remote(groups)
+        except Exception:
+            self.failed_groups.extend(groups)
+            if self.streaming:
+                self.streaming_error = "Streaming rollout transport failed; unsent batches retained for retry"
+            raise
         succeed = self._stat_succeed(groups, results)
+        if self.streaming:
+            if succeed != len(groups):
+                self.streaming_error = "Streaming rollout delivery failed after HTTP retries; batches retained for retry"
+            else:
+                self.streaming_error = None
         self.logger.info(f"|perf-stat|train| send batch succeed: {succeed}, failed: {len(self.failed_groups)}")
         return succeed
 
@@ -217,9 +295,28 @@ class DispatchActor:
             raise RuntimeError('Generation is paused for a paired checkpoint')
         self._active_sends += 1
         try:
+            if self.streaming:
+                # Serialize cursor advancement and delivery, including HTTP retries.
+                async with self.streaming_send_lock:
+                    return await self._send_batch_groups_remote(n_groups)
             return await self._send_batch_groups_remote(n_groups)
         finally:
             self._active_sends -= 1
+
+    def get_streaming_error(self):
+        return self.streaming_input_error or self.streaming_error
+
+    def commit_streaming_state(self, iteration):
+        if self.streaming:
+            self.train_data_iters.commit(iteration)
+
+    def get_streaming_checkpoint_state(self, iteration):
+        if self.streaming:
+            return self.train_data_iters.checkpoint_state(iteration)
+
+    def save_streaming_checkpoint(self, iteration, serialized_state=None):
+        if self.streaming:
+            self.train_data_iters.save_checkpoint(iteration, serialized_state=serialized_state)
 
     def check_stop_batch(self) -> bool:
         return self.total_prompts_for_rollout_unit >= self.total_prompts_for_training
@@ -249,7 +346,9 @@ class DispatchActor:
         tasks = []
         url = f"{DEFAULT_URL_METHOD}://{self.rollout_server_addr}/rollout/notify_weights_update"
         tasks.append(asyncio.to_thread(sync_send, weight_save_dir, url, DEFAULT_RETRY_COUNT, MIN_BACKOFF_FACTOR))
-        await asyncio.gather(*tasks)
+        results = await asyncio.gather(*tasks)
+        if any(result is None for result in results):
+            raise RuntimeError("Rollout weight notification failed after HTTP retries")
 
     async def notify_weights_update(self, weight_save_dir: str):
         await self._notify_weights_update_remote(weight_save_dir)

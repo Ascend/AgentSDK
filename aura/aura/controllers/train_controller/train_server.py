@@ -28,14 +28,22 @@ from starlette.responses import Response
 from aura.base.log.loggers import Loggers
 from aura.controllers.train_controller.train_queue import TrainQueue
 from aura.controllers.utils.msg_handler import deserialize_and_split
+from aura.data_manager.streaming_config import validate_delivery_id
 
 DEFAULT_CHUNK = 1 << 19  # 512 kb
 DEFAULT_BATCH_SIZE = 2
 
 
 class TrainServer:
-    def __init__(self, max_queue_size, global_batch_size, n_samples_per_prompt):
+    def __init__(self, max_queue_size, global_batch_size, n_samples_per_prompt, streaming=False):
         # nothing async here; no get_running_loop()
+        self.rollout_input_paused = False
+        self.streaming = streaming
+        if streaming and (type(max_queue_size) is not int or max_queue_size < 1):
+            raise ValueError("Streaming training max_queue_size must be positive")
+        self.last_delivery = None
+        self.receive_lock = asyncio.Lock()
+        self.queue_available = asyncio.Event()
         self.logger = Loggers(__name__).get_logger()
         self.replay_demand_mode = False
         self._batch_ready = asyncio.Event()
@@ -46,6 +54,7 @@ class TrainServer:
                 max_queue_size=max_queue_size,
                 global_batch_size=global_batch_size,
                 n_samples_per_prompt=n_samples_per_prompt,
+                **({"bounded": True} if streaming else {}),
             )
         except Exception as e:
             self.logger.error(f"failed to get ray actor in Train Server: {e}")
@@ -104,11 +113,13 @@ class TrainServer:
         self._recovery_frozen = False
         return {'resumed': True}
 
-    def put_minibatch_to_queue(self, outputs, metric):
+    def put_minibatch_to_queue(self, outputs, metric, delivery=None):
         if getattr(self, '_recovery_frozen', False):
             raise RuntimeError('Unexpected late arrival at frozen TrainQueue')
         self.logger.info("putting minibatch to queue...")
         not_full = self.queue_instance.add_minibatch(outputs, metric)
+        if delivery is not None:
+            self.last_delivery = delivery
         self._batch_ready.set()
         if self.replay_demand_mode:
             return  # No automatic credit for replay-only steps or pending online groups.
@@ -116,7 +127,8 @@ class TrainServer:
         if not not_full:
             # The training end cannot handle the consumption, so suspend the inference for now.
             self.logger.info("queue is full, locking rollout unit...")
-            self.dispatch_actor.lock_rollout_unit()
+            self.dispatch_actor.lock_rollout_unit.remote()
+            self.rollout_input_paused = True
             return
         # Continue to send batches to the rollout units
         self.logger.info("queue is not full, sending batch to rollout unit...")
@@ -134,18 +146,48 @@ class TrainServer:
         res_reward_min: float = Form(...),
         res_reward_max: float = Form(...),
     ):
-        print("receive_minibatch ...")
+        if self.streaming:
+            async with self.receive_lock:
+                while self.queue_instance.size() >= self.queue_instance.get_max_len():
+                    self.queue_available.clear()
+                    await self.queue_available.wait()
+                return await self._accept_minibatch(
+                    file, rollout_cost, resharding_to_infer, toolcall_reward_mean,
+                    toolcall_reward_min, toolcall_reward_max, res_reward_mean, res_reward_min, res_reward_max,
+                )
+        return await self._accept_minibatch(
+            file, rollout_cost, resharding_to_infer, toolcall_reward_mean,
+            toolcall_reward_min, toolcall_reward_max, res_reward_mean, res_reward_min, res_reward_max,
+        )
+
+    async def _read_upload(self, file):
+        try:
+            with io.BytesIO() as buf:
+                while chunk := await file.read(DEFAULT_CHUNK):
+                    buf.write(chunk)
+                buf.seek(0)
+                loop = asyncio.get_running_loop()
+                return await loop.run_in_executor(None, deserialize_and_split, buf)
+        finally:
+            await file.close()
+
+    async def _accept_minibatch(
+        self, file, rollout_cost, resharding_to_infer, toolcall_reward_mean,
+        toolcall_reward_min, toolcall_reward_max, res_reward_mean, res_reward_min, res_reward_max,
+    ):
         self.logger.info("receive minibatch...")
         start_time = time.time()
-        buf = io.BytesIO()
-        chunk = await file.read(DEFAULT_CHUNK)
-        while chunk:
-            buf.write(chunk)
-            chunk = await file.read(DEFAULT_CHUNK)
-        buf.seek(0)
-        # heavy torch.load in a process pool
-        loop = asyncio.get_running_loop()
-        outputs = await loop.run_in_executor(None, deserialize_and_split, buf)
+        outputs = await self._read_upload(file)
+        delivery = outputs.pop("_streaming_delivery", None) if self.streaming and isinstance(outputs, dict) else None
+        if delivery is not None:
+            validate_delivery_id(delivery, "Invalid streaming result delivery ID")
+            if self.last_delivery is not None:
+                if delivery["stream"] != self.last_delivery["stream"]:
+                    raise ValueError("Streaming result belongs to a different source")
+                if delivery["sequence"] <= self.last_delivery["sequence"]:
+                    return {"status": "ok"}
+                if delivery["sequence"] != self.last_delivery["sequence"] + 1:
+                    raise ValueError("Streaming result sequence contains a gap")
 
         metric = {
             "rollout_cost": rollout_cost,
@@ -157,9 +199,10 @@ class TrainServer:
             "res_reward_min": res_reward_min,
             "res_reward_max": res_reward_max,
         }
-        self.put_minibatch_to_queue(outputs, metric)
-        await file.close()
-        buf.close()
+        if delivery is None:
+            self.put_minibatch_to_queue(outputs, metric)
+        else:
+            self.put_minibatch_to_queue(outputs, metric, delivery=delivery)
         self.logger.info(f"|perf-stat|train| receive minibatch end, cost={time.time() - start_time:.2f} s")
         return {"status": "ok"}
 
@@ -188,6 +231,15 @@ class TrainServer:
         self.logger.info("get a training batch ...")
         start_time = time.time()
         outputs, metric = self.queue_instance.pop_batch()
+        self.queue_available.set()
+        capacity_available = self.rollout_input_paused and (
+            self.queue_instance.size() < self.queue_instance.get_max_len() if self.streaming
+            else self.queue_instance.size() <= self.queue_instance.get_max_len())
+        if self.rollout_input_paused and capacity_available:
+            # Refill only when crossing the blocked boundary; otherwise the
+            # last full-queue notification can leave rollout without input.
+            self.dispatch_actor.send_batch_groups.remote(DEFAULT_BATCH_SIZE)
+            self.rollout_input_paused = False
         buf = io.BytesIO()
         torch.save(outputs, buf)
         buf.seek(0)

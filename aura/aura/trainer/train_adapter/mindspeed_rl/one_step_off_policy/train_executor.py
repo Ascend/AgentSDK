@@ -29,7 +29,8 @@ from aura.trainer.train_adapter.mindspeed_rl.utils.trainer_utils import CommonGR
 from aura.data_manager.data_transform import padding_dict_to_tensor_dict
 from aura.base.log.loggers import Loggers
 
-logger = Loggers(__name__).get_logger()
+log = Loggers(__name__)
+logger = log.get_logger()
 
 
 class OneStepOffTrainExecutor(CommonGRPOTrainer):
@@ -301,6 +302,8 @@ class OneStepOffTrainExecutor(CommonGRPOTrainer):
             iteration += 1
             if iteration % self.save_interval == 0 or iteration == self.train_iters:
                 logger.info('start saving checkpoint for iteration {iteration}...')
+                # Persist the acknowledged cursor before publishing the model checkpoint.
+                self.controller.save_streaming_checkpoint(iteration)
                 self.save_checkpoint(iteration)
 
         self.controller.finish_training()

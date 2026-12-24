@@ -13,7 +13,7 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-# 
+#
 from datetime import timedelta
 from typing import Any, Callable, Dict, Optional
 import sys
@@ -32,6 +32,7 @@ from aura.trainer.train_adapter.mindspeed_rl.config_cls.extend_megatron_config i
 from aura.trainer.train_adapter.mindspeed_rl.config_cls.validate_config import validate_agent_rl_args
 
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
 
 logger = Loggers("train_hybrid").get_logger()
 
@@ -53,10 +54,12 @@ def parse_training_config(config: Dict) -> Dict[str, Any]:
         ValueError: If conflicting config keys are set for integrated worker mode.
     """
     logger.info("=" * 10)
-    logger.info(config)
+    logger.info(redact_config(config))
     logger.info("=" * 10)
     actor_config = ExtendMegatronConfig(
         {**config.get("megatron_training"), **config.get("actor_config")}, config.get('model'))
+    if config.get("data_loader") is not None:
+        actor_config.data_loader = config.get("data_loader")
     rl_config = ExtendedRLConfig(config.get("rl_config"))
 
     if rl_config.use_integrated_worker:
@@ -293,7 +296,8 @@ def initialize_megatron(
 
     origin_sys_argv = sys.argv
     sys.argv = [sys.argv[0]]
-    parse_args_from_config(config)
+    # Streaming settings belong to the controller, not Megatron's CLI parser.
+    parse_args_from_config({key: value for key, value in config.items() if key != "data_loader"})
 
     # Initialize torch.compile global variables to avoid training-related patches affecting vLLM graph mode enabling.
     init_torch_compile(torch.compile)
