@@ -48,6 +48,10 @@ docker exec -it your_container_name bash
 
 预构建镜像中的代码为镜像构建时刻的快照，可能与代码仓发布分支的最新代码不一致。建议进入容器后先检查本地与远程对应分支的最新 commit 是否一致，如不一致可拉取最新代码更新。
 
+使用流式数据集时，更新代码后按 [官方镜像补丁说明](../../04_user_guide/05_streaming_dataset.md#官方镜像补丁)
+核对依赖版本并应用检查点读写、NPU 模型加载和 CPU 设备探测补丁，然后安装流式依赖。
+按指南中的共卡配置示例启用流式读取后开始训练。
+
 ## **模型获取**
 
 本实验使用 Qwen3-4B 模型，相关模型可以通过[ModelScope Qwen3-4B 模型仓库](https://www.modelscope.cn/models/Qwen/Qwen3-4B)获取。
