@@ -12,6 +12,8 @@ from verl.utils.config import validate_config
 
 from aura.trainer.train_adapter.verl.hybrid.ray_trainer import HybridTrainer
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
+from aura.data_manager.streaming_config import streaming_enabled
 
 logger = Loggers(__name__).get_logger()
 
@@ -99,10 +101,12 @@ class HybridTaskRunner(TaskRunner):
         from verl.utils.fs import copy_to_local
 
         logger.info(f"TaskRunner hostname: {socket.gethostname()}, PID: {os.getpid()}")
-        logger.info(f"Config: {OmegaConf.to_container(config, resolve=True)}")
+        logger.info(f"Config: {redact_config(config)}")
         OmegaConf.resolve(config)
         from aura.trainer.train_adapter.verl.data.format_resolver import validate_hybrid_source
-        validate_hybrid_source(config)
+        streaming_config = config.get("extras", {}).get("data_loader", {})
+        use_streaming = streaming_enabled(config.data) or streaming_enabled(streaming_config)
+        validate_hybrid_source(config, streaming=use_streaming)
 
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
         self.add_critic_worker(config)
@@ -139,14 +143,22 @@ class HybridTaskRunner(TaskRunner):
         from verl.utils.dataset.rl_dataset import collate_fn
 
         # Create training and validation datasets.
-        train_dataset = create_rl_dataset(
-            config.data.train_files,
-            config.data,
-            tokenizer,
-            processor,
-            is_train=True,
-            max_samples=config.data.get("train_max_samples", -1),
-        )
+        if use_streaming:
+            from aura.data_manager.streaming_verl import RLStreamingDataset
+            train_dataset = RLStreamingDataset(
+                config.data.train_files, tokenizer, config.data, processor,
+                max_samples=config.data.get("train_max_samples", -1),
+                streaming_config=streaming_config if streaming_enabled(streaming_config) else config.data,
+            )
+        else:
+            train_dataset = create_rl_dataset(
+                config.data.train_files,
+                config.data,
+                tokenizer,
+                processor,
+                is_train=True,
+                max_samples=config.data.get("train_max_samples", -1),
+            )
         val_dataset = create_rl_dataset(
             config.data.val_files,
             config.data,
@@ -155,7 +167,7 @@ class HybridTaskRunner(TaskRunner):
             is_train=False,
             max_samples=config.data.get("val_max_samples", -1),
         )
-        train_sampler = create_rl_sampler(config.data, train_dataset)
+        train_sampler = None if use_streaming else create_rl_sampler(config.data, train_dataset)
 
         # Initialize the PPO trainer.
         trainer = HybridTrainer(
@@ -183,7 +195,7 @@ class HybridTaskRunner(TaskRunner):
 
 @ray.remote
 def start_train(work_mode, train_config, rollout_config, agent_service, infer_service):
-    logger.info(f"train_config={train_config}, work_mode={work_mode}")
+    logger.info(f"train_config={redact_config(train_config)}, work_mode={work_mode}")
     from verl.trainer.main_ppo import run_ppo
     from time import time
 

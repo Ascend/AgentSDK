@@ -18,9 +18,6 @@
 # -------------------------------------------------------------------------
 
 import ray
-from aura.data_manager.infer_data import InferDataManager
-from aura.data_manager.mindspeed_rl_data import MindSpeedRLDataManager
-from aura.data_manager.verl_data import VerlDataManager
 from threading import Lock
 
 
@@ -49,6 +46,9 @@ class DataManagerRegistryActor:
         with self.lock:
             if self.registry_done:
                 return
+            from aura.data_manager.infer_data import InferDataManager
+            from aura.data_manager.mindspeed_rl_data import MindSpeedRLDataManager
+
             self.msrl_data_instance = MindSpeedRLDataManager()
             self.infer_data_instance = InferDataManager()
             self.registry.register("mindspeed_rl", "train", self.msrl_data_instance)
@@ -59,6 +59,9 @@ class DataManagerRegistryActor:
         with self.lock:
             if self.registry_done:
                 return
+            from aura.data_manager.infer_data import InferDataManager
+            from aura.data_manager.verl_data import VerlDataManager
+
             self.verl_data_instance = VerlDataManager()
             self.infer_data_instance = InferDataManager()
             self.registry.register("verl", "train", self.verl_data_instance)

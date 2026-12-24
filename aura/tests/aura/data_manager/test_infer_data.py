@@ -138,7 +138,10 @@ class TestInferDataManager(unittest.TestCase):
         mock_rollout_client_module.RolloutClient.return_value = mock_client_instance
 
         output = {"result": [1]}
-        self.dm.put_data(output, [0], metric={"loss": 0.1})
+        with patch.dict(sys.modules, {
+            "aura.controllers.rollout_controller.rollout_client": mock_rollout_client_module,
+        }):
+            self.dm.put_data(output, [0], metric={"loss": 0.1})
 
         mock_rollout_client_module.RolloutClient.assert_called_once()
         mock_client_instance.send_outputs_to_train_server.assert_called_once_with(output, {"loss": 0.1})

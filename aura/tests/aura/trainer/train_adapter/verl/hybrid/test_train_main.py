@@ -22,7 +22,9 @@ import sys
 import pytest
 import importlib
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+
+from omegaconf import OmegaConf
 
 
 class TestHybridTrainMain:
@@ -146,6 +148,10 @@ class TestHybridTrainMain:
         self.validation_patcher = patch.object(tm, "_validate_hybrid_config")
         self.mock_validate_config = self.validation_patcher.start()
 
+        self.module = tm
+        self.mock_tokenizer = mock_hf_tokenizer.return_value
+        self.mock_processor = mock_hf_processor.return_value
+        self.mock_collate = mock_dataset.collate_fn
         self.HybridTaskRunner = tm.HybridTaskRunner
         self.start_train = tm.start_train
         self.shutdown_trainer_rollout_servers = tm._shutdown_trainer_rollout_servers
@@ -176,7 +182,7 @@ class TestHybridTrainMain:
             "extras": {"data_loader": {"format": "parquet"}},
         }
 
-        config = RealOmegaConf.create(config_dict)
+        config = OmegaConf.create(config_dict)
         runner = self.HybridTaskRunner()
         runner.role_worker_mapping = {"actor": MagicMock()}
 
@@ -243,14 +249,12 @@ class TestHybridTrainMain:
         self.mock_hybrid_trainer.val_dataloader = SimpleNamespace(_iterator=None)
         self.mock_hybrid_trainer.fit.side_effect = RuntimeError("training failed")
 
-        from omegaconf import OmegaConf
-
         config = OmegaConf.create(
             {
                 "actor_rollout_ref": {"model": {"path": "hdfs://test/path", "use_shm": True}},
                 "data": {
-                    "train_files": ["t1"],
-                    "val_files": ["v1"],
+                    "train_files": ["hdfs://test/train.parquet"],
+                    "val_files": ["hdfs://test/validation.parquet"],
                     "trust_remote_code": True,
                 },
             }

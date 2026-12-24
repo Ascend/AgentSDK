@@ -137,9 +137,7 @@ class TestVerlDataManager(unittest.TestCase):
     def test_put_data_first_batch(self):
         """First put_data sets _current_batch to the converted DataProto."""
         with (
-            patch.object(_verl_data_mod, 'np', mock_np),
-            patch.object(_verl_data_mod, 'torch', mock_torch),
-            patch.object(_verl_data_mod, 'DataProto', mock_verl.DataProto),
+            patch.dict(sys.modules, {'numpy': mock_np, 'torch': mock_torch, 'verl': mock_verl}),
         ):
             mock_verl.DataProto.from_dict.return_value = "proto_1"
             self.dm.put_data({"a": _FakeTensor()}, [0])
@@ -148,9 +146,7 @@ class TestVerlDataManager(unittest.TestCase):
     def test_put_data_union_subsequent(self):
         """Subsequent put_data calls union with existing batch."""
         with (
-            patch.object(_verl_data_mod, 'np', mock_np),
-            patch.object(_verl_data_mod, 'torch', mock_torch),
-            patch.object(_verl_data_mod, 'DataProto', mock_verl.DataProto),
+            patch.dict(sys.modules, {'numpy': mock_np, 'torch': mock_torch, 'verl': mock_verl}),
         ):
             proto1 = MagicMock()
             proto2 = MagicMock()
@@ -166,9 +162,7 @@ class TestVerlDataManager(unittest.TestCase):
     def test_put_data_with_metric(self):
         """put_data stores passed metrics."""
         with (
-            patch.object(_verl_data_mod, 'np', mock_np),
-            patch.object(_verl_data_mod, 'torch', mock_torch),
-            patch.object(_verl_data_mod, 'DataProto', mock_verl.DataProto),
+            patch.dict(sys.modules, {'numpy': mock_np, 'torch': mock_torch, 'verl': mock_verl}),
         ):
             mock_verl.DataProto.from_dict.side_effect = None
             mock_verl.DataProto.from_dict.return_value = MagicMock()
@@ -178,9 +172,7 @@ class TestVerlDataManager(unittest.TestCase):
     def test_put_data_without_metric(self):
         """put_data does not alter metrics when metric is None."""
         with (
-            patch.object(_verl_data_mod, 'np', mock_np),
-            patch.object(_verl_data_mod, 'torch', mock_torch),
-            patch.object(_verl_data_mod, 'DataProto', mock_verl.DataProto),
+            patch.dict(sys.modules, {'numpy': mock_np, 'torch': mock_torch, 'verl': mock_verl}),
         ):
             mock_verl.DataProto.from_dict.side_effect = None
             mock_verl.DataProto.from_dict.return_value = MagicMock()
@@ -192,9 +184,7 @@ class TestVerlDataManager(unittest.TestCase):
     def test_put_experience_delegates_to_put_data(self):
         """put_experience delegates to put_data."""
         with (
-            patch.object(_verl_data_mod, 'np', mock_np),
-            patch.object(_verl_data_mod, 'torch', mock_torch),
-            patch.object(_verl_data_mod, 'DataProto', mock_verl.DataProto),
+            patch.dict(sys.modules, {'numpy': mock_np, 'torch': mock_torch, 'verl': mock_verl}),
         ):
             mock_verl.DataProto.from_dict.side_effect = None
             mock_verl.DataProto.from_dict.return_value = MagicMock()

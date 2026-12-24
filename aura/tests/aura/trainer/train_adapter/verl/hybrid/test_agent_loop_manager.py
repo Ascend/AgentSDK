@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details.
 """
 import os
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -55,7 +56,8 @@ class MockAgentLoopManager:
 class TestAgentLoopManager:
 
     @pytest.fixture(scope="session", autouse=True)
-    def ensure_aura_src_on_sys_path(self):
+    @classmethod
+    def ensure_aura_src_on_sys_path(cls):
         project_root = Path(__file__).resolve().parents[7]
         aura_src = project_root / "aura"
         aura_src_str = str(aura_src)
@@ -64,7 +66,8 @@ class TestAgentLoopManager:
         yield
 
     @pytest.fixture(scope="class")
-    def patch_modules(self):
+    @classmethod
+    def patch_modules(cls):
         mock_base_engine_wrapper = MagicMock()
 
         class MockAgentTask:
@@ -86,13 +89,15 @@ class TestAgentLoopManager:
 
         mock_vaee_types.Trajectory = MockTrajectory
         mock_vaee_types.Episode = MockEpisode
+        mock_agent_loop = MagicMock()
+        mock_agent_loop.AgentLoopManager = MockAgentLoopManager
 
         with patch.dict(sys.modules, {
             "verl": MagicMock(),
             "verl.utils": MagicMock(),
             "verl.utils.hf_tokenizer": MagicMock(),
             "verl.experimental": MagicMock(),
-            "verl.experimental.agent_loop": MagicMock(),
+            "verl.experimental.agent_loop": mock_agent_loop,
             "verl.protocol": MagicMock(),
             "verl.DataProto": MagicMock(),
             "aura.runner.agent_engine_wrapper.base_engine_wrapper": mock_base_engine_wrapper,
@@ -842,3 +847,41 @@ class TestAgentLoopManager:
             mock_hybrid_agent_loop_manager.write_file(test_data, "test")
 
             mock_json_dump.assert_called_once()
+
+    @pytest.mark.parametrize("groups", [[1, 0, 1, 0], ["1", "0", "1", "0"]])
+    def test_rollout_group_ids_restore_source_uuids_in_output_order(self, groups, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid.agent_loop_manager import _restore_prompt_uids
+
+        source_ids = np.array(["first-uuid", "first-uuid", "second-uuid", "second-uuid"], dtype=object)
+        prompts = SimpleNamespace(non_tensor_batch={"uid": source_ids})
+        batch = SimpleNamespace(non_tensor_batch={"uid": np.array(groups)})
+        assert _restore_prompt_uids(prompts, batch, 2) is batch
+        np.testing.assert_array_equal(batch.non_tensor_batch["uid"], source_ids[[2, 0, 2, 0]])
+        assert batch.non_tensor_batch["uid"].dtype == source_ids.dtype
+        batch.non_tensor_batch["uid"][0] = "changed"
+        assert source_ids[2] == "second-uuid"
+
+    @pytest.mark.parametrize("groups", [[-1], [2], [0.5], [True], [[0]], ["1.0"], ["unknown"], [str(2**100)]])
+    def test_rollout_rejects_unknown_or_invalid_prompt_group(self, groups, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid.agent_loop_manager import _restore_prompt_uids
+
+        prompts = SimpleNamespace(non_tensor_batch={"uid": np.array(["a", "a", "b", "b"])})
+        batch = SimpleNamespace(non_tensor_batch={"uid": np.array(groups)})
+        with pytest.raises(ValueError, match="hybrid|Hybrid"):
+            _restore_prompt_uids(prompts, batch, 2)
+
+    @pytest.mark.parametrize("uids", [["a", "b"], ["a", "a", "b"]])
+    def test_rollout_rejects_unrepeated_or_incomplete_source_groups(self, uids, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid.agent_loop_manager import _restore_prompt_uids
+
+        prompts = SimpleNamespace(non_tensor_batch={"uid": np.array(uids)})
+        batch = SimpleNamespace(non_tensor_batch={"uid": np.array([0])})
+        with pytest.raises(ValueError, match="hybrid|Hybrid"):
+            _restore_prompt_uids(prompts, batch, 2)
+
+    def test_standalone_rollout_without_trainer_uid_keeps_task_group(self, patch_modules):
+        from aura.trainer.train_adapter.verl.hybrid.agent_loop_manager import _restore_prompt_uids
+
+        batch = SimpleNamespace(non_tensor_batch={"uid": np.array([0, 0])})
+        assert _restore_prompt_uids(SimpleNamespace(non_tensor_batch={}), batch, 2) is batch
+        np.testing.assert_array_equal(batch.non_tensor_batch["uid"], [0, 0])

@@ -180,6 +180,17 @@ class TestTrainRegistry:
         assert register_instance.get_method("verl", "one_step_off") is not None
         assert register_instance.get_method("verl", "dummy_train") is not None
 
+    def test_backend_import_is_deferred_until_resolution(self):
+        registry = self.train_register.TrainRegister()
+        module = MagicMock()
+        with patch.object(self.train_register, "import_module", return_value=module) as load:
+            registry.registry_msrl_train()
+            registry.registry_verl_train()
+            load.assert_not_called()
+            selected = registry.get_method("verl", "hybrid")
+            assert selected.resolve() is module.start_train
+            load.assert_called_once_with("aura.trainer.train_adapter.verl.hybrid.train_main")
+
     def test_get_train_method(self):
         """
         Test get_train_method function.

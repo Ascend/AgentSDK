@@ -125,12 +125,14 @@ def resolve_source(loader_config, parquet_builder, bin_idx_builder=None, *, hybr
     return result, decision
 
 
-def validate_hybrid_source(config):
+def validate_hybrid_source(config, *, streaming=False):
     loader_config = option(option(config, "extras", {}), "data_loader", {})
     requested = option(loader_config, "format", "auto")
     if requested not in ("auto", "parquet"):
         raise DatasetInputError("hybrid mode supports only auto/parquet")
-    parquet_files(option(config.data, "train_files"))
+    # StreamingReader validates JSONL/Parquet shards and manifests itself.
+    if not streaming:
+        parquet_files(option(config.data, "train_files"))
     parquet_files(option(config.data, "val_files"), required=False)
 
 

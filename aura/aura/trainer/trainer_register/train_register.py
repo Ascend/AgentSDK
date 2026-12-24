@@ -18,8 +18,21 @@
 # limitations under the License.
 # -------------------------------------------------------------------------
 
+from dataclasses import dataclass
+from importlib import import_module
+
 import ray
 from aura.controllers.utils.utils import create_actor, MAX_CONCURRENCY, DEFAULT_CPUS
+
+
+@dataclass(frozen=True)
+class TrainMethodFactory:
+    """Resolve the selected backend in its caller, keeping the registry on CPU."""
+    module: str
+    name: str
+
+    def resolve(self):
+        return getattr(import_module(self.module), self.name)
 
 
 class TrainBackendRegistry:
@@ -39,26 +52,25 @@ class TrainRegister:
         self.registry = TrainBackendRegistry()
 
     def registry_msrl_train(self):
-        from aura.trainer.train_adapter.mindspeed_rl.hybrid_policy.train_service import train as msrl_hybrid_train
-        from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_service import train as msrl_async_train
-        from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_service import (
-            dummy_train as msrl_async_dummy_train,
-        )
-
-        self.registry.register("mindspeed_rl", "hybrid", msrl_hybrid_train)
-        self.registry.register("mindspeed_rl", "one_step_off", msrl_async_train)
-        self.registry.register("mindspeed_rl", "dummy_train", msrl_async_dummy_train)
+        package = "aura.trainer.train_adapter.mindspeed_rl"
+        for mode, policy, name in (
+            ("hybrid", "hybrid_policy", "train"),
+            ("one_step_off", "one_step_off_policy", "train"),
+            ("dummy_train", "one_step_off_policy", "dummy_train"),
+        ):
+            method = TrainMethodFactory(f"{package}.{policy}.train_service", name)
+            self.registry.register("mindspeed_rl", mode, method)
 
     def registry_verl_train(self):
-        from aura.trainer.train_adapter.verl.full_async.train_main import start_train as verl_async_train
-        from aura.trainer.train_adapter.verl.hybrid.train_main import start_train as verl_hybrid_train
-        from aura.trainer.train_adapter.verl.full_async.train_main import start_dummy_train as verl_async_dummy_train
-        from aura.trainer.train_adapter.verl.fully_async.train_main import start_train as verl_fully_async_train
-
-        self.registry.register("verl", "hybrid", verl_hybrid_train)
-        self.registry.register("verl", "one_step_off", verl_async_train)
-        self.registry.register("verl", "dummy_train", verl_async_dummy_train)
-        self.registry.register("verl", "fully_async", verl_fully_async_train)
+        package = "aura.trainer.train_adapter.verl"
+        for mode, adapter, name in (
+            ("hybrid", "hybrid", "start_train"),
+            ("one_step_off", "full_async", "start_train"),
+            ("dummy_train", "full_async", "start_dummy_train"),
+            ("fully_async", "fully_async", "start_train"),
+        ):
+            method = TrainMethodFactory(f"{package}.{adapter}.train_main", name)
+            self.registry.register("verl", mode, method)
 
     def get_method(self, train_engine, work_mode):
         return self.registry.get_method(train_engine, work_mode)
@@ -70,7 +82,10 @@ TRAIN_REGISTER_NAMESPACE = "register_raygroup"
 
 def get_train_method(train_engine, work_mode):
     actor = ray.get_actor(TRAIN_REGISTER_ACTOR_NAME, namespace=TRAIN_REGISTER_NAMESPACE)
-    return ray.get(actor.get_method.remote(train_engine, work_mode))
+    method = ray.get(actor.get_method.remote(train_engine, work_mode))
+    # Keep compatibility with custom registries that already return a remote
+    # function, and with an unknown key returning None.
+    return method.resolve() if isinstance(method, TrainMethodFactory) else method
 
 
 def get_train_actor():
