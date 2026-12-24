@@ -242,7 +242,9 @@ def _is_module_installed(module_name):
 
 
 for _module_name in _MODULES_THAT_MUST_BE_MOCKED:
-    if _module_name not in _MODULES_NEVER_MOCK and not _is_module_installed(_module_name):
+    # The fixtures below require MockModule._attrs even when MindSpeed-RL is installed.
+    mock_msrl = _module_name == 'mindspeed_rl' or _module_name.startswith('mindspeed_rl.')
+    if _module_name not in _MODULES_NEVER_MOCK and (mock_msrl or not _is_module_installed(_module_name)):
         mock_mod = MockModule()
         mock_mod.__name__ = _module_name
         sys.modules[_module_name] = mock_mod

@@ -25,6 +25,12 @@ from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 
+@pytest.fixture(autouse=True)
+def cpu_collation(monkeypatch):
+    # These assertions exercise CPU batching, independent of optional accelerator registration.
+    monkeypatch.setattr(torch.accelerator, 'is_available', lambda: False)
+
+
 class MockBaseDataset:
     def __init__(self, dataset, dataset_type):
         self.dataset = dataset

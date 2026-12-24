@@ -25,6 +25,7 @@ from mindspeed_rl.datasets.dataloader import PromptDataLoader
 
 from aura.trainer.train_adapter.mindspeed_rl.utils.data_loader_validate import build_validate_test_dataloader
 from aura.base.log.loggers import Loggers
+from aura.data_manager.streaming_config import option, streaming_enabled
 
 logger = Loggers(__name__).get_logger()
 
@@ -33,6 +34,10 @@ def default_train_dataloader(
     data_loader_config: Any,
     validate_num_samples: int,
     consumed_train_samples: int,
+    *,
+    resume_step=None,
+    resume_state=None,
+    tokenizer=None,
 ):
     """
     Build the default training dataloader together with optional validation / test dataloaders.
@@ -47,6 +52,18 @@ def default_train_dataloader(
     """
     if not isinstance(consumed_train_samples, int) or consumed_train_samples < 0:
         raise ValueError("consumed_train_samples must be a non-negative integer")
+    if streaming_enabled(data_loader_config):
+        from aura.data_manager.streaming_train_loader import build_streaming_dataloader
+
+        data_iters, _, _ = build_streaming_dataloader(
+            data_loader_config, consumed_train_samples, resume_step=resume_step,
+            resume_state=resume_state, tokenizer=tokenizer,
+        )
+        val_dataloader = test_dataloader = None
+        if option(data_loader_config, "test_data_path"):
+            val_dataloader, test_dataloader = build_validate_test_dataloader(data_loader_config, validate_num_samples)
+        return data_iters, val_dataloader, test_dataloader
+
     if consumed_train_samples % data_loader_config.global_batch_size:
         logger.warning("consumed_train_samples is not divisible by global_batch_size; "
                        "resuming with the legacy floor-division batch offset")
