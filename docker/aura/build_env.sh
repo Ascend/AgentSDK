@@ -26,6 +26,8 @@ echo "[build_env] 安装 verl"
 pip install torch==2.10.0+cpu --index-url https://download.pytorch.org/whl/cpu
 cd /verl
 git checkout e9972368aa6a6078eacd7f0678bdfdd0196ce7b5
+git apply /home/work/AgentSDK/aura/third_party/patch/verl-bounded-checkpoint-io.patch
+git apply /home/work/AgentSDK/aura/third_party/patch/verl-npu-direct-model-load.patch
 pip install -r requirements-npu.txt
 pip install -v -e .
 
@@ -58,6 +60,8 @@ bash /home/work/AgentSDK/docker/aura/env/build_common.sh
 pip cache purge || true
 
 echo "[build_env] 应用环境相关patch"
+accelerate_site=$(python3 -c 'import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec("accelerate").origin).parent.parent)')
+git -C "${accelerate_site}" apply /home/work/AgentSDK/aura/third_party/patch/accelerate-cpu-availability.patch
 cd /verl
 git apply /home/work/AgentSDK/aura/third_party/patch/verl.patch
 cd /home/work/vllm

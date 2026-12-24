@@ -161,8 +161,9 @@ class TestHelperFunctions:
 
     @patch('aura.runner.infer_service.infer_server.vllm_mp_infer_server.subprocess.Popen')
     @patch('aura.runner.infer_service.infer_server.vllm_mp_infer_server.logger')
+    @patch('aura.runner.infer_service.infer_server.vllm_mp_infer_server.atexit')
     @patch.dict('os.environ', {'ASCEND_RT_VISIBLE_DEVICES': '3,1,2'})
-    def test_start_cmd_keyboard_interrupt(self, mock_logger, mock_popen):
+    def test_start_cmd_keyboard_interrupt(self, mock_atexit, mock_logger, mock_popen):
         mock_process = MagicMock()
         mock_process.pid = 1234
         mock_process.poll.return_value = None

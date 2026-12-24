@@ -1,0 +1,34 @@
+--- a/verl/workers/engine/fsdp/transformer_impl.py
++++ b/verl/workers/engine/fsdp/transformer_impl.py
+@@ -235,11 +235,30 @@
+             if self.model_config.model_type == "language_model":
+                 auto_class = get_hf_auto_model_class(hf_config=self.model_config.hf_config)
+-
++
++                # With one resident NPU rank, load each tensor directly onto
++                # its destination instead of retaining the CPU conversion pool.
++                # Keep meta initialization, offload, LoRA and QAT paths intact.
++                loading_kwargs = {}
++                if (device_name == "npu" and torch.distributed.get_world_size() == 1
++                        and self.engine_config.strategy in ("fsdp", "fsdp2")
++                        and not self.engine_config.forward_only and not self.engine_config.offload_policy
++                        and not self._is_offload_param and not self._is_offload_optimizer
++                        and not self._is_lora and not self._qat_enabled):
++                    loading_kwargs["device_map"] = {"": f"{device_name}:{get_device_id()}"}
++
+                 module = auto_class.from_pretrained(
+                     pretrained_model_name_or_path=self.model_config.local_path,
+                     torch_dtype=torch_dtype,
+                     config=self.model_config.hf_config,
+                     trust_remote_code=self.model_config.trust_remote_code,
++                    **loading_kwargs,
+                 )
++                if loading_kwargs:
++                    # Resident parameters no longer depend on the immutable
++                    # source file's CPU pages once device transfers finish.
++                    from aura.base.utils.checkpoint_io import release_directory_cache
++
++                    torch.npu.synchronize()
++                    release_directory_cache(self.model_config.local_path, ".safetensors")
+             else:
+                 from verl.utils.model import load_valuehead_model

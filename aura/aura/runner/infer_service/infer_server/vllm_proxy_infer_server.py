@@ -65,8 +65,15 @@ class VLLMProxyInferServer(BaseInferServer):
         logger.info(f"VLLMProxyInferServer launch done: {self.model=}.")
 
     async def completions(self, request_data: Dict):
+        request_data = request_data.copy()
+        # The SDK flattens extra_body on HTTP; the in-process proxy keeps it nested.
+        nested = request_data.pop("extra_body", None) or {}
+        extra_body = {"return_token_ids": True}
+        if "top_k" in nested or "top_k" in request_data:
+            flat_top_k = request_data.pop("top_k", None)
+            extra_body["top_k"] = nested.get("top_k", flat_top_k)
         request_data['logprobs'] = 1
-        request_data['extra_body'] = {"return_token_ids": True}
+        request_data['extra_body'] = extra_body
         request_data['model'] = self.model
 
         request_data.pop("return_token_ids", None)

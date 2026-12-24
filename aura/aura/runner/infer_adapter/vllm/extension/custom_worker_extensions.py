@@ -20,6 +20,10 @@ import os
 import time
 import gc
 import json
+from contextlib import ExitStack
+from inspect import signature
+from math import prod
+from sys import byteorder
 from acl.rt import memcpy
 from typing import List, Optional, Callable, Dict, Tuple, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -32,6 +36,7 @@ from vllm.distributed import get_world_group
 from aura.runner.infer_adapter.vllm.patch.comm.vllm_execute_stat import vllm_output_statics
 
 from aura.base.log.loggers import Loggers
+from aura.base.utils.checkpoint_io import release_file_cache
 
 logger = Loggers(__name__).get_logger()
 
@@ -40,6 +45,8 @@ NUM_STREAMS = 8
 PREFETCH_DEPTH = 4
 SMALL_MAX_BYTES = 8 * (1 << 20)
 ACL_MEMCPY_HOST_TO_DEVICE = 1
+HF_RELOAD_CACHE_WINDOW = 256 * 1024**2
+HF_RELOAD_BUFFER_BYTES = 16 * 1024**2
 
 
 def calculate_cosine_similarity(tensor1: torch.Tensor, tensor2: torch.Tensor) -> (float, float):
@@ -393,6 +400,85 @@ def _vocab_size_check(k, cpu_tensor):
         logger.info(f"core weight check: Key={k}, shape={cpu_tensor.shape}, vocab_size={actual_vocab_size}")
 
 
+def _read_bf16_weights(handle, specs):
+    """Yield file-order views consumed by a blocking host-to-device copy."""
+    scratch_bytes = min(HF_RELOAD_BUFFER_BYTES, max(size for _, _, size in specs))
+    scratch = torch.empty(scratch_bytes, dtype=torch.uint8, device="cpu")
+    scratch_view = memoryview(scratch.numpy())
+    try:
+        os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+    except (AttributeError, OSError):
+        pass
+
+    for name, shape, size in specs:
+        if size > scratch_bytes:
+            storage = torch.empty(size, dtype=torch.uint8, device="cpu")
+            dest = memoryview(storage.numpy())
+        else:
+            storage = scratch[:size]
+            dest = scratch_view[:size]
+        while dest:
+            received = handle.readinto(dest)
+            if not received:
+                raise OSError(f"Incomplete safetensors read for {name} in {handle.name}")
+            dest = dest[received:]
+        yield name, storage.view(torch.bfloat16).view(shape)
+        del storage, dest
+
+
+def _iter_hf_reload_tensors(path, *, dense, reuse_buffer=False):
+    """Use bounded read cache for dense files stored in the existing reload order."""
+    with safe_open(path, framework="pt") as reader:
+        keys = reader.keys()
+        offset_keys = getattr(reader, "offset_keys", None)
+        use_pread = (dense and hasattr(os, "posix_fadvise") and offset_keys and keys == offset_keys()
+                     and os.path.getsize(path) > HF_RELOAD_CACHE_WINDOW)
+        if use_pread:
+            try:
+                use_pread = "backend" in signature(safe_open).parameters
+            except (TypeError, ValueError):
+                use_pread = False
+        if not use_pread:
+            for key in keys:
+                yield key, reader.get_tensor(key)
+            return
+
+        specs = []
+        if reuse_buffer and byteorder == "little":
+            for key in keys:
+                metadata = reader.get_slice(key)
+                dtype, shape = metadata.get_dtype(), tuple(metadata.get_shape())
+                del metadata
+                if dtype != "BF16":
+                    specs.clear()
+                    break
+                specs.append((key, shape, prod(shape) * 2))
+
+    # pread keeps completed tensors independent of the file mapping. In this
+    # order, safe_open has validated that tensor byte ranges form a prefix.
+    page = os.sysconf("SC_PAGE_SIZE")
+    with open(path, "rb", buffering=0) as handle, ExitStack() as contexts:
+        offset = 8 + int.from_bytes(handle.read(8), "little")
+        if specs and offset + sum(size for _, _, size in specs) == os.fstat(handle.fileno()).st_size:
+            logger.info("Reading dense weights with a bounded cache: %s (reusing a BF16 read buffer)", path)
+            handle.seek(offset)
+            tensors = _read_bf16_weights(handle, specs)
+        else:
+            logger.info("Reading dense weights with a bounded cache: %s", path)
+            reader = contexts.enter_context(safe_open(path, framework="pt", backend="pread"))
+            tensors = ((key, reader.get_tensor(key)) for key in keys)
+        released = offset // page * page
+        for key, tensor in tensors:
+            offset += tensor.numel() * tensor.element_size()
+            yield key, tensor
+            del tensor
+            end = offset // page * page
+            if end - released >= HF_RELOAD_CACHE_WINDOW:
+                release_file_cache(path, released, end - released)
+                released = end
+    release_file_cache(path)
+
+
 class CustomWorkerExtensions:
     def update_weights_with_assemble(self, dir_path):
         name2params = dict(self.model_runner.model.named_parameters())
@@ -435,11 +521,13 @@ class CustomWorkerExtensions:
 
         is_moe = self.model_config.is_moe
         logger.info("Disk weight reload mode: is_moe=%s", is_moe)
+        reuse_buffer = False
 
         if not is_moe:
             from verl.utils.device import get_device_name, get_device_id
 
             device_str = f"{get_device_name()}:{get_device_id()}"
+            reuse_buffer = device_str.startswith("npu:")
             logger.info(f" >>> {device_str=}")
 
             transpose_shape = os.getenv("TRANSPOSE_EXPERT_SHAPE", "false")
@@ -448,24 +536,21 @@ class CustomWorkerExtensions:
         def iter_weights():
             for fp in files:
                 logger.info(f"start load weights from file: {fp}")
-                with safe_open(fp, framework="pt") as f:
-                    for k in f.keys():
-                        cpu_tensor = f.get_tensor(k)
-                        _vocab_size_check(k, cpu_tensor)
+                for k, cpu_tensor in _iter_hf_reload_tensors(fp, dense=not is_moe, reuse_buffer=reuse_buffer):
+                    _vocab_size_check(k, cpu_tensor)
 
-                        if is_moe:
-                            # Keep MoE tensors in checkpoint layout. vLLM owns
-                            # expert mapping, TP sharding, and Ascend repacking.
-                            yield k, cpu_tensor
-                        else:
-                            # Preserve the legacy direct reload path for Dense models.
-                            device_tensor = cpu_tensor.to(device_str, non_blocking=False)
-                            if "experts" in k and len(device_tensor.shape) == 3 and transpose_shape == "true":
-                                if "down_proj" in k or "up_proj" in k or "gate_proj" in k:
-                                    device_tensor = device_tensor.transpose(1, 2).contiguous()
-                            yield k, device_tensor
+                    if is_moe:
+                        # Keep MoE tensors in checkpoint layout. vLLM owns
+                        # expert mapping, TP sharding, and Ascend repacking.
+                        yield k, cpu_tensor
+                    else:
+                        device_tensor = cpu_tensor.to(device_str, non_blocking=False)
+                        if "experts" in k and len(device_tensor.shape) == 3 and transpose_shape == "true":
+                            if "down_proj" in k or "up_proj" in k or "gate_proj" in k:
+                                device_tensor = device_tensor.transpose(1, 2).contiguous()
+                        yield k, device_tensor
 
-                        del cpu_tensor
+                    del cpu_tensor
             import gc
 
             gc.collect()

@@ -62,7 +62,6 @@ class TestPatchServingCompletion(unittest.TestCase):
         mock_vllm_transformers_utils_tokenizers = MagicMock()
         mock_jinja2 = MagicMock()
         mock_fastapi = MagicMock()
-        mock_typing_extensions = MagicMock()
 
         mock_vllm_ascend = MagicMock()
         mock_vllm_ascend_patch = MagicMock()
@@ -76,8 +75,6 @@ class TestPatchServingCompletion(unittest.TestCase):
         mock_vllm_inputs_data.is_embeds_prompt = MagicMock(return_value=False)
         mock_vllm_inputs_data.is_tokens_prompt = MagicMock(return_value=True)
         mock_vllm_entrypoints_openai_serving_engine.is_text_tokens_prompt = MagicMock(return_value=True)
-
-        mock_typing_extensions.assert_never = MagicMock()
 
         mock_vllm_sampling_params.SamplingParams = type('SamplingParams', (), {})
         mock_vllm_sampling_params.BeamSearchParams = type('BeamSearchParams', (), {})
@@ -117,7 +114,6 @@ class TestPatchServingCompletion(unittest.TestCase):
             'vllm.transformers_utils.tokenizers': mock_vllm_transformers_utils_tokenizers,
             'jinja2': mock_jinja2,
             'fastapi': mock_fastapi,
-            'typing_extensions': mock_typing_extensions,
             'vllm_ascend': mock_vllm_ascend,
             'vllm_ascend.patch': mock_vllm_ascend_patch,
             'vllm_ascend.patch.platform': mock_vllm_ascend_patch_platform,

@@ -308,6 +308,35 @@ class TestPollCompletionsOpenaiStream:
 # ---------------------------------------------------------------------------
 class TestPollCompletionsOpenai:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("default_top_k", [{"top_k": 64}, {"extra_body": {"top_k": 64}}])
+    @pytest.mark.parametrize("request_top_k", [{"top_k": 7}, {"extra_body": {"top_k": 7, "unused": True}}])
+    async def test_one_rollout_uses_request_sampling_on_every_attempt(self, fake_env, default_top_k, request_top_k):
+        mod = fake_env["mod"]
+        router = mod.Router.__new__(mod.Router)
+        router.addresses = ["localhost:8000-0"]
+        router.token_in_token_out = True
+        client = fake_env["fake_openai"].AsyncOpenAI.return_value
+        client.completions.create = AsyncMock(side_effect=[RuntimeError("busy"), MagicMock()])
+
+        await router.chat(
+            [10, 11], "app", {"model": "m", "max_tokens": 8, "temperature": 0.9, **default_top_k},
+            step_idx=0, temperature=0, top_p=0.6, seed=0, stop=["stop"], n=4,
+            frequency_penalty=0.5, presence_penalty=-0.2, **request_top_k,
+            meta_info={"iteration": 3}, extra_headers={"X-Request-Id": "ignored"},
+        )
+        assert client.completions.create.await_count == 2
+        for attempt, call in enumerate(client.completions.create.await_args_list):
+            request_id = "app--0-h" if attempt == 0 else "app--0-h-r1"
+            assert call.kwargs == {
+                "prompt": [10, 11], "model": "m", "max_tokens": 8,
+                "temperature": 0, "top_p": 0.6, "seed": 0, "stop": ["stop"],
+                "frequency_penalty": 0.5, "presence_penalty": -0.2,
+                "n": 1, "logprobs": 1, "extra_body": {"top_k": 7, "return_token_ids": True},
+                "timeout": 3600, "stream": False,
+                "extra_headers": {"X-Request-Id": request_id, "X-Dp-Rank": "0"},
+            }
+
+    @pytest.mark.asyncio
     async def test_success_non_pd_separate(self, fake_env):
         mod = fake_env["mod"]
         fake_is_pd_separate = fake_env["fake_is_pd_separate"]
@@ -424,7 +453,7 @@ class TestPollCompletionsOpenai:
             request_id="rid", prompt="p", model="m", max_tokens=10
         )
         call_args = mock_client.completions.create.call_args[1]
-        assert call_args["extra_headers"]["X-Dp-Rank"] == 0  # integer
+        assert call_args["extra_headers"]["X-Dp-Rank"] == "0"
         assert call_args["extra_headers"]["X-Request-Id"] == "rid-h"
 
 
