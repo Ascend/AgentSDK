@@ -101,8 +101,18 @@ async def poll_completions_openai_stream(address: str, stream_queue=None, **comp
             return f"Error processing content: {e}"
 
 
+def _rollout_extra_body(*settings):
+    """Collect supported vLLM options, applying per-request settings after defaults."""
+    body = {"return_token_ids": True}
+    for request in settings:
+        nested = request.get("extra_body") or {}
+        if "top_k" in nested or "top_k" in request:
+            body["top_k"] = nested.get("top_k", request.get("top_k"))
+    return body
+
+
 async def poll_completions_openai(dp_address: str, stream_queue=None, role="h", **completions_request) -> Completion:
-    address, local_dp_rank = dp_address.split('-') if '-' in dp_address else (dp_address, 0)
+    address, local_dp_rank = dp_address.split('-') if '-' in dp_address else (dp_address, '0')
     # Use aiohttp directly instead of AsyncOpenAI to avoid potential blocking
     base_url = f"http://{address}/v1"
     original_request_id = completions_request.pop("request_id")
@@ -117,6 +127,15 @@ async def poll_completions_openai(dp_address: str, stream_queue=None, role="h", 
     model = completions_request['model']
     max_tokens = completions_request['max_tokens']
 
+    sampling = {}
+    if role == "h":
+        sampling = {
+            key: completions_request[key]
+            for key in ("temperature", "top_p", "seed", "stop", "frequency_penalty", "presence_penalty")
+            if key in completions_request
+        }
+        # Rollout dispatches each trajectory separately and consumes one choice.
+        sampling.update(n=1, logprobs=1, extra_body=_rollout_extra_body(completions_request))
     max_retries = 3
 
     engine_args = {"base_url": base_url, "api_key": 'EMPTY'}
@@ -132,7 +151,6 @@ async def poll_completions_openai(dp_address: str, stream_queue=None, role="h", 
                 "X-Request-Id": request_id,
                 "X-Dp-Rank": local_dp_rank,
             }
-            # Use openai.chat's stream=True interface
             response = await client.completions.create(
                 prompt=prompt,
                 model=model,
@@ -140,6 +158,7 @@ async def poll_completions_openai(dp_address: str, stream_queue=None, role="h", 
                 stream=False,
                 max_tokens=max_tokens,
                 extra_headers=headers,
+                **sampling,
             )
 
             choices = response.choices[0]
@@ -308,6 +327,7 @@ class Router:
         )
         if stream_queue is None:
             if self.token_in_token_out:
+                merged_kwargs["extra_body"] = _rollout_extra_body(default_simpling, kwargs)
                 response = await poll_completions_openai(address, prompt=prompt, **merged_kwargs)
             else:
                 response = await poll_chat_completions_openai(address, prompt=prompt, **merged_kwargs)

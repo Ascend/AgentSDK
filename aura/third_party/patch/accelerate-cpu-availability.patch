@@ -1,0 +1,10 @@
+--- a/accelerate/utils/imports.py
++++ b/accelerate/utils/imports.py
+@@ -376,5 +376,7 @@
+ @lru_cache
+ def is_npu_available(check_device=False):
+     "Checks if `torch_npu` is installed and potentially if a NPU is in the environment"
++    if parse_flag_from_env("ACCELERATE_USE_CPU"):
++        return False
+     if importlib.util.find_spec("torch_npu") is None:
+         return False

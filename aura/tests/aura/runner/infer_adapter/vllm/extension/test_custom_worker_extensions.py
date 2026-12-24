@@ -17,12 +17,14 @@
 # See the Mulan PSL v2 for more details.
 # -------------------------------------------------------------------------
 
+import contextlib
+import os
 import sys
 import types
 import json
 import unittest
 import importlib
-from unittest.mock import patch, MagicMock
+from unittest.mock import call, patch, MagicMock
 
 
 # =============================================================================
@@ -695,6 +697,48 @@ class TestCustomWorkerExtensions(unittest.TestCase):
                 self.assertEqual(loaded_weights[0][1].device.type, "cpu")
                 reload_mod.initialize_layerwise_reload.assert_not_called()
                 reload_mod.finalize_layerwise_reload.assert_not_called()
+
+    def test_dense_reload_releases_only_completed_pages_in_existing_order(self):
+        from tempfile import TemporaryDirectory
+
+        @contextlib.contextmanager
+        def open_weights(path, framework, *, backend=None):
+            opens.append(backend)
+            yield reader
+
+        reader = MagicMock()
+        reader.keys.return_value = ["a", "b"]
+        reader.offset_keys.return_value = ["a", "b"]
+        tensor = MagicMock()
+        tensor.numel.return_value = 12
+        tensor.element_size.return_value = 1
+        reader.get_tensor.return_value = tensor
+        opens = []
+        mod = self.target_mod
+        with TemporaryDirectory() as directory:
+            path = os.path.join(directory, "model.safetensors")
+            with open(path, "wb") as output:
+                output.write((8).to_bytes(8, "little") + bytes(32))
+            with (patch.object(mod, "safe_open", open_weights),
+                  patch.object(mod, "HF_RELOAD_CACHE_WINDOW", 8),
+                  patch.object(mod.os, "posix_fadvise", create=True),
+                  patch.object(mod.os, "sysconf", return_value=8),
+                  patch.object(mod, "release_file_cache") as release):
+                weights = mod._iter_hf_reload_tensors(path, dense=True)
+                self.assertEqual(next(weights), ("a", tensor))
+                release.assert_not_called()
+                self.assertEqual(next(weights), ("b", tensor))
+                release.assert_called_once_with(path, 16, 8)
+                self.assertEqual(list(weights), [])
+                self.assertEqual(release.call_args_list, [call(path, 16, 8), call(path, 24, 16), call(path)])
+                self.assertEqual(opens, [None, "pread"])
+
+                release.reset_mock()
+                opens.clear()
+                reader.offset_keys.return_value = ["b", "a"]
+                self.assertEqual(list(mod._iter_hf_reload_tensors(path, dense=True)), [("a", tensor), ("b", tensor)])
+                self.assertEqual(opens, [None])
+                release.assert_not_called()
 
     def test_custom_worker_extensions_update_weights_with_disk_moe_model(self):
         """MoE reload should let vLLM consume CPU tensors in checkpoint layout."""

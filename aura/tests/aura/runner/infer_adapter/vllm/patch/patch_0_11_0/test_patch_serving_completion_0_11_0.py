@@ -37,10 +37,6 @@ def fake_serving_completion_env():
     fake_fastapi = types.ModuleType("fastapi")
     fake_fastapi.Request = MagicMock
 
-    # ---- Fake typing_extensions ----
-    fake_typing_extensions = types.ModuleType("typing_extensions")
-    fake_typing_extensions.assert_never = MagicMock()
-
     # ---- Fake vllm.entrypoints.openai.protocol ----
     fake_vllm_ep_openai_protocol = types.ModuleType("vllm.entrypoints.openai.protocol")
     fake_vllm_ep_openai_protocol.CompletionRequest = MagicMock
@@ -122,7 +118,6 @@ def fake_serving_completion_env():
     all_fakes = {
         "jinja2": fake_jinja2,
         "fastapi": fake_fastapi,
-        "typing_extensions": fake_typing_extensions,
         "vllm": fake_vllm,
         "vllm.entrypoints": fake_vllm_entrypoints,
         "vllm.entrypoints.openai": fake_vllm_ep_openai,
@@ -144,35 +139,24 @@ def fake_serving_completion_env():
         "aura.runner.infer_adapter.vllm.patch": fake_patch_pkg,
         "aura.runner.infer_adapter.vllm.patch.patch_0_11_0": fake_0_11_0_pkg,
     }
-    for name, mod in all_fakes.items():
-        sys.modules[name] = mod
-
-    # Ensure fresh import of the module under test
-    target_module = "aura.runner.infer_adapter.vllm.patch.patch_0_11_0.patch_serving_completion"
-    if target_module in sys.modules:
-        del sys.modules[target_module]
-
-    yield {
-        "jinja2": fake_jinja2,
-        "fastapi": fake_fastapi,
-        "typing_extensions": fake_typing_extensions,
-        "vllm_ep_openai_protocol": fake_vllm_ep_openai_protocol,
-        "vllm_logger": fake_vllm_logger,
-        "vllm_ep_utils": fake_vllm_ep_utils,
-        "vllm_inputs_data": fake_vllm_inputs_data,
-        "vllm_outputs": fake_vllm_outputs,
-        "vllm_sampling_params": fake_vllm_sampling_params,
-        "vllm_utils": fake_vllm_utils,
-        "vllm_serving_comp": fake_vllm_serving_comp,
-        "openai_serving_cls": fake_vllm_serving_comp.OpenAIServingCompletion,
-        "BeamSearchParams": FakeBeamSearchParams,
-        "SamplingParams": FakeSamplingParams,
-    }
-
-    # Cleanup
-    for name in list(all_fakes.keys()):
-        if name in sys.modules:
-            del sys.modules[name]
+    with patch.dict(sys.modules, all_fakes):
+        target_module = "aura.runner.infer_adapter.vllm.patch.patch_0_11_0.patch_serving_completion"
+        sys.modules.pop(target_module, None)
+        yield {
+            "jinja2": fake_jinja2,
+            "fastapi": fake_fastapi,
+            "vllm_ep_openai_protocol": fake_vllm_ep_openai_protocol,
+            "vllm_logger": fake_vllm_logger,
+            "vllm_ep_utils": fake_vllm_ep_utils,
+            "vllm_inputs_data": fake_vllm_inputs_data,
+            "vllm_outputs": fake_vllm_outputs,
+            "vllm_sampling_params": fake_vllm_sampling_params,
+            "vllm_utils": fake_vllm_utils,
+            "vllm_serving_comp": fake_vllm_serving_comp,
+            "openai_serving_cls": fake_vllm_serving_comp.OpenAIServingCompletion,
+            "BeamSearchParams": FakeBeamSearchParams,
+            "SamplingParams": FakeSamplingParams,
+        }
 
 
 # ---------------------------------------------------------------------------

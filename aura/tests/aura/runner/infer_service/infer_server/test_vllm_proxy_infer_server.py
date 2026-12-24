@@ -186,6 +186,21 @@ class TestVLLMProxyInferServer:
         assert result == {"choices": [{"text": "Hello World"}]}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("extensions", [
+        {"top_k": 7, "return_token_ids": False},
+        {"top_k": 64, "extra_body": {"top_k": 7, "return_token_ids": False, "unused": True}},
+    ])
+    async def test_rollout_sampling_from_http_and_patched_client(self, mock_dependencies, extensions):
+        server = self.VLLMProxyInferServer(model_name="m", chat_server="http://localhost:8000")
+        request = {"prompt": [10, 11], "temperature": 0, "seed": 0, "top_p": 0.6, **extensions}
+        await server.completions(request)
+
+        mock_dependencies["mock_client"].completions.create.assert_awaited_once_with(
+            prompt=[10, 11], model="m", temperature=0, seed=0, top_p=0.6,
+            logprobs=1, extra_body={"top_k": 7, "return_token_ids": True},
+        )
+
+    @pytest.mark.asyncio
     async def test_chat_completions(self, mock_dependencies):
         """Test chat_completions method."""
         mock_completion = MagicMock()

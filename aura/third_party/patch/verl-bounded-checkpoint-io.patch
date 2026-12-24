@@ -1,0 +1,16 @@
+--- a/verl/utils/checkpoint/fsdp_checkpoint_manager.py
++++ b/verl/utils/checkpoint/fsdp_checkpoint_manager.py
+@@ -33,2 +33,3 @@
+ from verl.utils.fsdp_utils import fsdp_version, get_fsdp_full_state_dict, get_fsdp_state_ctx
++from aura.base.utils.checkpoint_io import bounded_torch_save
+ from verl.utils.logger import log_with_rank
+@@ -233,3 +234,3 @@
+                     model_state_dict = self.model.state_dict()
+-                    torch.save(model_state_dict, model_path)
++                    bounded_torch_save(model_state_dict, model_path)
+                     log_with_rank(f"Saved model to {os.path.abspath(model_path)}", rank=self.rank, logger=logger)
+@@ -238,3 +239,3 @@
+                     optimizer_state_dict = self.optimizer.state_dict()
+-                    torch.save(optimizer_state_dict, optim_path)
++                    bounded_torch_save(optimizer_state_dict, optim_path)
+                     log_with_rank(f"Saved optim to {os.path.abspath(optim_path)}", rank=self.rank, logger=logger)
