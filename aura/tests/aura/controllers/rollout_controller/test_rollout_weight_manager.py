@@ -34,7 +34,8 @@ def fake_env():
 
     # ---- fake shutil ----
     fake_shutil = types.ModuleType("shutil")
-    fake_shutil.rmtree = MagicMock()
+    fake_shutil.rmtree = MagicMock(wraps=shutil.rmtree)
+    fake_shutil.copyfile = shutil.copyfile
     fake_shutil.move = MagicMock()
 
     # ---- fake traceback ----
@@ -109,7 +110,7 @@ def fake_env():
     fake_aura_base_log = types.ModuleType("aura.base.log")
     fake_aura_base_log.__path__ = []
     fake_aura_base_utils = types.ModuleType("aura.base.utils")
-    fake_aura_base_utils.__path__ = []
+    fake_aura_base_utils.__path__ = [os.path.join(base, "base/utils")]
     fake_aura_controllers = types.ModuleType("aura.controllers")
     fake_aura_controllers.__path__ = []
     fake_aura_controllers_rollout = types.ModuleType("aura.controllers.rollout_controller")
@@ -149,6 +150,7 @@ def fake_env():
 
     with patch.dict(sys.modules, fakes):
         import aura.controllers.rollout_controller.rollout_weight_manager as mod
+        mod.validate_weight_directory = MagicMock()
         yield {
             "mod": mod,
             "RolloutWeightManager": mod.RolloutWeightManager,
@@ -307,53 +309,44 @@ class TestShouldWeightsUpdate:
 
 
 class TestDoWeightsUpdateWithAssemble:
-    def test_calls_assemble_and_updates_version(self, fake_env):
+    def test_calls_assemble_and_updates_version(self, fake_env, tmp_path):
         """_do_weights_update_with_assemble calls run_distributed_qwen3_assemble and sets weights_version."""
         mgr = make_manager(fake_env)
-        mgr.weights_version = 0
+        mgr.inference_save_path = str(tmp_path)
+        def assemble(**kwargs):
+            os.mkdir(os.path.join(kwargs["inference_save_path"], "weights_3"))
+        fake_env["fake_loader_mod"].run_distributed_qwen3_assemble.side_effect = assemble
         mgr._do_weights_update_with_assemble("/path", 3)
         fake_env["fake_loader_mod"].run_distributed_qwen3_assemble.assert_called_once()
         assert mgr.weights_version == 3
 
-    def test_assemble_exception_logs_error(self, fake_env):
-        """When assemble raises, error is logged and traceback printed."""
+    def test_assemble_exception_propagates(self, fake_env, tmp_path):
+        """A failed assembly cannot be acknowledged or advance the version."""
         mgr = make_manager(fake_env)
+        mgr.inference_save_path = str(tmp_path)
         fake_env["fake_loader_mod"].run_distributed_qwen3_assemble.side_effect = Exception("assemble error")
-        mgr._do_weights_update_with_assemble("/path", 3)
-        fake_env["mock_logger"].error.assert_called()
-        fake_env["fake_traceback"].print_exc.assert_called_once()
+        with pytest.raises(RuntimeError, match="Failed to publish"):
+            mgr._do_weights_update_with_assemble("/path", 3)
         assert mgr.weights_version == 0
 
 
 class TestAggregateWorker:
     def test_loads_and_saves(self, fake_env):
-        """aggregate_worker reads DCP checkpoint and saves as safetensors."""
-        fake_dcp = fake_env["fake_dcp"]
-        reader_mock = MagicMock()
-        fake_dcp.FileSystemReader.return_value = reader_mock
-        reader_mock.read_metadata.return_value = MagicMock(
-            state_dict_metadata={"key": MagicMock(size=10, properties=MagicMock(dtype="float"))}
-        )
-        fake_env["fake_torch"].empty.return_value = "tensor"
-        fake_dcp.load = MagicMock()
-        fake_save = fake_env["fake_safetensors_torch"].save_file
-
+        """aggregate_worker reports success after the atomic mapped export."""
         q = MagicMock()
-        fake_env["mod"].aggregate_worker("/shards", "/out.safetensors", q)
-
-        fake_dcp.FileSystemReader.assert_called_once_with("/shards")
-        reader_mock.read_metadata.assert_called_once()
-        fake_dcp.load.assert_called_once_with(state_dict=ANY, checkpoint_id="/shards")
-        fake_save.assert_called_once_with(ANY, "/out.safetensors")
+        export = MagicMock()
+        helper = types.SimpleNamespace(dcp_to_safetensors=export)
+        with patch.dict(sys.modules, {"aura.base.utils.streaming_weights": helper}):
+            fake_env["mod"].aggregate_worker("/shards", "/out.safetensors", q)
+        export.assert_called_once_with("/shards", "/out.safetensors")
         q.put.assert_called_once_with(None)
 
     def test_exception_puts_error(self, fake_env):
         """aggregate_worker puts error message on exception."""
-        fake_dcp = fake_env["fake_dcp"]
-        fake_dcp.FileSystemReader.side_effect = Exception("read error")
-
         q = MagicMock()
-        fake_env["mod"].aggregate_worker("/shards", "/out.safetensors", q)
+        helper = types.SimpleNamespace(dcp_to_safetensors=MagicMock(side_effect=Exception("read error")))
+        with patch.dict(sys.modules, {"aura.base.utils.streaming_weights": helper}):
+            fake_env["mod"].aggregate_worker("/shards", "/out.safetensors", q)
 
         q.put.assert_called_once()
         assert "read error" in str(q.put.call_args[0][0])
@@ -417,6 +410,8 @@ class TestAggregateHFWeights:
 
             with pytest.raises(RuntimeError, match="exited with code 1"):
                 mgr.aggregate_hf_weights("/shards", "/out.safetensors")
+            assert not any("aggregate weights succeed" in call.args[0]
+                           for call in fake_env["mock_logger"].info.call_args_list)
 
     def test_error_result_raises(self, fake_env):
         """aggregate_hf_weights raises RuntimeError with worker error message."""
@@ -457,34 +452,32 @@ class TestAggregateHFWeights:
 
 
 class TestMoveWeights:
-    def test_move_safetensor_files(self, fake_env):
-        """_move_weights creates destination directory, moves only .safetensors files, and updates version."""
+    def test_copy_then_publish(self, fake_env, tmp_path):
         mgr = make_manager(fake_env)
-        with patch("os.listdir") as mock_listdir, patch("os.path.isfile", return_value=True), \
-             patch("os.path.exists", return_value=False), patch("os.makedirs") as mock_makedirs, \
-             patch("os.path.join", side_effect=lambda *args: "/".join(args)), \
-             patch("os.chmod") as mock_chmod:
-            mock_listdir.return_value = ["a.safetensors", "b.txt", "c.safetensors"]
-            mgr._move_weights("/src", 7)
-
-        # shutil.move should be called for a.safetensors and c.safetensors only
-        assert fake_env["fake_shutil"].move.call_count == 2
-        assert mock_chmod.call_count == 2
-        mock_chmod.assert_any_call("/tmp/weights_rollout/weights_7/a.safetensors", 0o644)
-        mock_chmod.assert_any_call("/tmp/weights_rollout/weights_7/c.safetensors", 0o644)
-        # weights_version updated
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "model.safetensors").write_bytes(b"producer output")
+        (source / "notes.txt").write_text("not a weight")
+        (tmp_path / "weights_7").mkdir()  # Startup can leave the old directory empty.
+        mgr.inference_save_path = str(tmp_path)
+        mgr._move_weights(str(source), 7)
         assert mgr.weights_version == 7
+        assert (tmp_path / "weights_7" / "model.safetensors").read_bytes() == b"producer output"
+        assert not (tmp_path / "weights_7" / "notes.txt").exists()
+        assert (source / "model.safetensors").exists()
 
-    def test_move_weights_exception(self, fake_env):
-        """Publication errors are logged and propagated without advancing the version."""
+    def test_validation_failure_is_not_published(self, fake_env, tmp_path):
         mgr = make_manager(fake_env)
-        with patch("os.listdir", side_effect=Exception("listdir error")), \
-             patch("os.path.exists", return_value=False), patch("os.makedirs"), \
-             pytest.raises(Exception, match="listdir error"):
-            mgr._move_weights("/src", 7)
-        fake_env["mock_logger"].error.assert_called()
-        fake_env["fake_traceback"].print_exc.assert_called_once()
+        mgr.inference_save_path = str(tmp_path)
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "model.safetensors").write_bytes(b"invalid")
+        fake_env["mod"].validate_weight_directory.side_effect = ValueError("bad tensors")
+        with pytest.raises(RuntimeError, match="Failed to publish"):
+            mgr._move_weights(str(source), 7)
         assert mgr.weights_version == 0
+        assert not (tmp_path / "weights_7").exists()
+        assert not list(tmp_path.glob(".weights_*"))
 
 
 class TestDoWeightsUpdateWithMegatron:
@@ -502,8 +495,8 @@ class TestDoWeightsUpdateWithMegatron:
         mgr = make_manager(fake_env)
         mgr._move_weights = MagicMock()
         with patch("os.path.exists", return_value=False):
-            mgr._do_weights_update_with_megatron("/src", 3)
-        fake_env["mock_logger"].error.assert_called()
+            with pytest.raises(RuntimeError, match="does not exist or is empty"):
+                mgr._do_weights_update_with_megatron("/src", 3)
         mgr._move_weights.assert_not_called()
 
     def test_src_empty_logs_error(self, fake_env):
@@ -512,8 +505,8 @@ class TestDoWeightsUpdateWithMegatron:
         mgr._move_weights = MagicMock()
         with patch("os.path.exists", return_value=True), \
              patch("aura.controllers.rollout_controller.rollout_weight_manager.is_empty", return_value=True):
-            mgr._do_weights_update_with_megatron("/src", 3)
-        fake_env["mock_logger"].error.assert_called()
+            with pytest.raises(RuntimeError, match="does not exist or is empty"):
+                mgr._do_weights_update_with_megatron("/src", 3)
         mgr._move_weights.assert_not_called()
 
 
@@ -535,9 +528,27 @@ class TestDoWeightsUpdateWithFSDP:
         mgr.aggregate_hf_weights = MagicMock()
         mgr._move_weights = MagicMock()
         with patch("os.path.exists", return_value=False):
-            mgr._do_weights_update_with_fsdp("/src", 5)
-        fake_env["mock_logger"].error.assert_called()
+            with pytest.raises(RuntimeError, match="does not exist or is empty"):
+                mgr._do_weights_update_with_fsdp("/src", 5)
         mgr.aggregate_hf_weights.assert_not_called()
+
+    def test_fsdp_direct_export_needs_no_aggregation(self, fake_env, tmp_path):
+        mgr = make_manager(fake_env)
+        mgr.aggregate_hf_weights = MagicMock()
+        mgr._move_weights = MagicMock()
+        (tmp_path / "model.safetensors").write_bytes(b"atomic producer output")
+        mgr._do_weights_update_with_fsdp(str(tmp_path), 5)
+        mgr.aggregate_hf_weights.assert_not_called()
+        mgr._move_weights.assert_called_once_with(str(tmp_path), 5)
+
+    def test_fsdp_dcp_metadata_requires_fresh_assembly(self, fake_env, tmp_path):
+        mgr = make_manager(fake_env)
+        mgr.aggregate_hf_weights = MagicMock()
+        mgr._move_weights = MagicMock()
+        (tmp_path / "model.safetensors").write_bytes(b"stale prior export")
+        (tmp_path / ".metadata").write_bytes(b"current DCP generation")
+        mgr._do_weights_update_with_fsdp(str(tmp_path), 5)
+        mgr.aggregate_hf_weights.assert_called_once_with(str(tmp_path), str(tmp_path / "model.safetensors"))
 
 
 class TestDoWeightsUpdate:

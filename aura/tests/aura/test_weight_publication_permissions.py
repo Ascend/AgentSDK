@@ -2,42 +2,54 @@
 import ast
 import os
 import shutil
-import traceback
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
+from safetensors.numpy import save_file
+
+from aura.base.utils.weight_publication import validate_weight_directory
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "aura/controllers/rollout_controller/rollout_weight_manager.py"
 
 
-def publication_method():
+def publication_manager(destination):
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    methods = [node for node in ast.walk(tree)
-               if isinstance(node, ast.FunctionDef) and node.name == "_move_weights"]
-    assert len(methods) == 1
-    namespace = dict(os=os, shutil=shutil, traceback=traceback)
-    exec(compile(ast.Module(body=methods, type_ignores=[]), str(SOURCE), "exec"), namespace)
-    return namespace["_move_weights"]
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "RolloutWeightManager")
+    cls.decorator_list = []
+    cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
+                and node.name in {"_move_weights", "_staged_weights"}]
+    namespace = dict(os=os, shutil=shutil, tempfile=tempfile, contextmanager=contextmanager,
+                     validate_weight_directory=validate_weight_directory)
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(SOURCE), "exec"), namespace)
+    destination.mkdir()
+    manager = namespace["RolloutWeightManager"]()
+    manager.inference_save_path = str(destination)
+    manager.weights_version = 0
+    manager.logger = Mock()
+    return manager
 
 
 @pytest.mark.parametrize("case", ["success", "chmod_failure", "empty"])
 def test_publication_permissions(tmp_path, monkeypatch, case):
     src = tmp_path / "source"
     src.mkdir()
-    manager = SimpleNamespace(inference_save_path=str(tmp_path / "published"),
-                              weights_version=0, logger=Mock())
+    manager = publication_manager(tmp_path / "published")
+    destination = tmp_path / "published" / "weights_1"
+    weight = src / "model.safetensors"
     if case != "empty":
-        weight = src / "model.safetensors"
-        weight.write_bytes(b"test payload")
+        save_file({"weight": np.arange(2)}, weight)
         weight.chmod(0o600)
     real_chmod = os.chmod
     calls = []
 
     def chmod(path, mode):
         assert manager.weights_version == 0
+        assert not destination.exists()
         calls.append(mode)
         if case == "chmod_failure":
             raise PermissionError("chmod denied")
@@ -45,11 +57,17 @@ def test_publication_permissions(tmp_path, monkeypatch, case):
 
     monkeypatch.setattr(os, "chmod", chmod)
     if case == "success":
-        publication_method()(manager, str(src), 1)
+        manager._move_weights(str(src), 1)
         assert calls == [0o644]
         assert manager.weights_version == 1
-        assert (tmp_path / "published/weights_1/model.safetensors").read_bytes() == b"test payload"
+        published = destination / weight.name
+        assert published.stat().st_mode & 0o777 == 0o644
+        assert published.read_bytes() == weight.read_bytes()
     else:
-        with pytest.raises(PermissionError if case == "chmod_failure" else RuntimeError):
-            publication_method()(manager, str(src), 1)
+        with pytest.raises(RuntimeError, match="Failed to publish") as error:
+            manager._move_weights(str(src), 1)
+        if case == "chmod_failure":
+            assert isinstance(error.value.__cause__, PermissionError)
         assert manager.weights_version == 0
+        assert not destination.exists()
+        assert not list(destination.parent.glob(".weights_*"))

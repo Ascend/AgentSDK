@@ -44,6 +44,9 @@ def fake_updater_env():
 
     fake_ray.remote = ray_remote
     fake_ray.get = MagicMock()
+    fake_ray.wait = MagicMock(side_effect=lambda refs, **kwargs: (list(refs), []))
+    fake_utils = types.ModuleType("aura.controllers.utils.utils")
+    fake_utils.MAX_TIMEOUT = 1800
 
     # ---- fake loggers ----
     fake_loggers_mod = types.ModuleType("aura.base.log.loggers")
@@ -80,6 +83,7 @@ def fake_updater_env():
         "aura.base.log": fake_aura_base_log,
         "aura.controllers": fake_aura_controllers,
         "aura.controllers.train_controller": fake_aura_controllers_train_controller,
+        "aura.controllers.utils.utils": fake_utils,
     }
 
     target = "aura.controllers.train_controller.train_weight_updater"
@@ -369,6 +373,16 @@ class TestUpdateWeightsFinished:
         assert actor.update_weights_finished() is True
         assert actor.update_finished is False
 
+    def test_publication_failure_propagates_at_training_boundary(self, fake_updater_env):
+        actor = make_actor(make_dispatch_actor(), None)
+        actor.update_finished = True
+        actor._notification_refs = ["failed-publication"]
+        fake_updater_env["fake_ray"].get.side_effect = RuntimeError("publish failed")
+        with pytest.raises(RuntimeError, match="publish failed"):
+            actor.update_weights_finished()
+        assert actor.update_finished is True
+        assert actor._notification_refs == ["failed-publication"]
+
     def test_returns_false_when_not_finished(self, fake_updater_env):
         """When update_finished is False, returns False."""
         worker, _ = make_worker_with_actor_handlers()
@@ -385,3 +399,23 @@ class TestInitDone:
         worker, _ = make_worker_with_actor_handlers()
         actor = make_actor(make_dispatch_actor(), worker)
         actor.init_done()  # no exception
+
+
+class TestNotificationLifetime:
+    def test_completed_notifications_are_not_retained_for_the_whole_run(self, fake_updater_env):
+        actor = make_actor(make_dispatch_actor(), None)
+        completed, pending = object(), object()
+        actor._notification_refs = [completed, pending]
+        fake_updater_env['fake_ray'].wait.side_effect = None
+        fake_updater_env['fake_ray'].wait.return_value = ([completed], [pending])
+        actor.begin_weights_update('next', 2, 1)
+        assert actor._notification_refs == [pending]
+        fake_updater_env['fake_ray'].get.assert_called_once_with([completed])
+
+    def test_final_barrier_rejects_incomplete_shards(self, fake_updater_env):
+        actor = make_actor(make_dispatch_actor(), None)
+        actor.begin_weights_update('incomplete', 1, 2)
+        actor.weight_saved('incomplete')
+        with pytest.raises(RuntimeError, match='shards are still being saved'):
+            actor.wait_for_pending_exports()
+        fake_updater_env['fake_ray'].get.assert_not_called()

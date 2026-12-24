@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import ray
 
 from aura.base.log.loggers import Loggers
+from aura.controllers.utils.utils import MAX_TIMEOUT
 
 
 @dataclass
@@ -34,12 +35,14 @@ class _ExportTracker:
 
 @ray.remote
 class WeightUpdateActor:
-    def __init__(self, dispatch_actor, actor_worker):
+    def __init__(self, dispatch_actor, actor_worker=None):
         self.logger = Loggers(__name__).get_logger()
 
         self.dispatch_actor = dispatch_actor
         self.actor_worker = actor_worker
-        if hasattr(self.actor_worker, 'actor_handlers'):
+        if self.actor_worker is None:
+            self.actor_handlers = []
+        elif hasattr(self.actor_worker, 'actor_handlers'):
             self.actor_handlers = self.actor_worker.actor_handlers
         else:
             self.actor_handlers = self.actor_worker._workers
@@ -51,33 +54,46 @@ class WeightUpdateActor:
         self.finish_delays: list[int] = []
 
         self.update_finished = False
-        # Versions already published in this process. A second save of the same
-        # directory would overwrite shards that the rollout side may still be
-        # aggregating, so it must be skipped. Kept in memory (not on disk) so that
-        # a fresh run is still allowed to rewrite an existing version directory.
+        self._notification_refs = []
+        # A second save can overwrite shards while rollout is aggregating them.
         self._published_dirs: set[str] = set()
 
-    def _update_weights_async(self, weight_save_dir: str, iteration: int):
-        """Called by the trainer; returns immediately."""
+    def begin_weights_update(self, weight_save_dir: str, iteration: int, expected_shards: int) -> bool:
+        """Register shard callbacks and report whether the caller should save."""
+        if type(expected_shards) is not int or expected_shards < 1:
+            raise ValueError("expected_shards must be a positive integer")
+        if weight_save_dir in self._exports:
+            raise ValueError("Weight export is already in progress")
         if weight_save_dir in self._published_dirs:
             self.logger.warning(
-                f">>> weights for iteration {iteration} already saved at {weight_save_dir} "
-                f"in this run, skip re-saving to avoid overwriting published shards"
+                f">>> weights for iteration {iteration} already saved at {weight_save_dir}, "
+                "skip re-saving to avoid overwriting published shards"
             )
             self.update_finished = True
-            return
-        self.logger.info(f">>> updating weights with weights dir: {weight_save_dir} iteration: {iteration}")
+            return False
+        if self._notification_refs:
+            completed, pending = ray.wait(
+                self._notification_refs, num_returns=len(self._notification_refs), timeout=0
+            )
+            ray.get(completed)
+            self._notification_refs = pending
         self.current_training_iter = iteration
+        self.update_finished = False
         self._exports[weight_save_dir] = _ExportTracker(
-            iteration=iteration, start_ts=time.time(), expected=len(self.actor_handlers)
+            iteration=iteration, start_ts=time.time(), expected=expected_shards
         )
+        self.logger.info(f">>> updating weights with weights dir: {weight_save_dir} iteration: {iteration}")
+        self.logger.info(f"actor handlers: {expected_shards}")
+        return True
 
-        self.logger.info(f"actor handlers: {len(self.actor_handlers)}")
-
+    def _update_weights_async(self, weight_save_dir: str, iteration: int):
+        """Legacy worker interface; verl submits from its framework-loaded caller."""
+        if not self.begin_weights_update(weight_save_dir, iteration, len(self.actor_handlers)):
+            return
         if hasattr(self.actor_worker, 'actor_handlers'):
             refs = [h.prepare_infer_params_to_cpu.remote(weight_save_dir) for h in self.actor_worker.actor_handlers]
-            for i, r in enumerate(refs):
-                ray.get(r)
+            for ref in refs:
+                ray.get(ref)
         else:
             self.actor_worker.prepare_infer_params_to_cpu(weight_save_dir)
         self.logger.info(
@@ -123,14 +139,25 @@ class WeightUpdateActor:
     def _finalise_export(self, weight_save_dir, start_ts, iteration):
         self._published_dirs.add(weight_save_dir)
         # Notify generation units
-        self.dispatch_actor.notify_weights_update.remote(weight_save_dir)
+        self._notification_refs.append(
+            self.dispatch_actor.notify_weights_update.remote(weight_save_dir)
+        )
         self._update_metrics(weight_save_dir, start_ts, iteration)
+
+    def wait_for_pending_exports(self):
+        """Ensure every completed shard notification reached rollout before shutdown."""
+        if self._exports:
+            raise RuntimeError("Cannot finish while model shards are still being saved")
+        ray.get(self._notification_refs, timeout=MAX_TIMEOUT)
+        self._notification_refs.clear()
 
     def update_weights_to_file(self, weight_save_dir: str, iteration: int):
         self._update_weights_async(weight_save_dir=weight_save_dir, iteration=iteration)
 
     def update_weights_finished(self):
         if self.update_finished:
+            ray.get(self._notification_refs, timeout=MAX_TIMEOUT)
+            self._notification_refs.clear()
             self.update_finished = False
             return True
         return False
