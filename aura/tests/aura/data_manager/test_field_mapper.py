@@ -18,6 +18,8 @@
 # -------------------------------------------------------------------------
 
 
+import importlib.util
+from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -31,7 +33,13 @@ with patch.dict(
         'torch': mock_torch,
     },
 ):
-    from aura.data_manager.field_mapper import FieldMapper
+    # A private module instance keeps the mocked torch dependency out of other
+    # tests that exercise the real streaming/FieldMapper integration.
+    source = Path(__file__).resolve().parents[3] / "aura/data_manager/field_mapper.py"
+    spec = importlib.util.spec_from_file_location("field_mapper_unit", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    FieldMapper = module.FieldMapper
 
 
 class TestConvertBatch(unittest.TestCase):
@@ -56,6 +64,9 @@ class TestConvertBatch(unittest.TestCase):
         self.response_1.size.return_value = 4
 
         # Common raw_data with required fields
+        for tensor in (self.prompt_0, self.prompt_1, self.response_0, self.response_1):
+            tensor.reshape.return_value = tensor
+
         self.raw_data = {
             'prompts': [self.prompt_0, self.prompt_1],
             'responses': [self.response_0, self.response_1],
@@ -139,12 +150,12 @@ class TestProcessSingleSample(unittest.TestCase):
 
         # Prompt tensor
         self.prompt = MagicMock()
-        self.prompt.squeeze.return_value = self.prompt
+        self.prompt.reshape.return_value = self.prompt
         self.prompt.size.return_value = 3
 
         # Response tensor
         self.response = MagicMock()
-        self.response.squeeze.return_value = self.response
+        self.response.reshape.return_value = self.response
         self.response.size.return_value = 5
 
         # Cumsum mock for position_ids
@@ -169,13 +180,13 @@ class TestProcessSingleSample(unittest.TestCase):
             prompt_length=4,
             response_length=6,
         )
-        self.prompt.squeeze.assert_called_once()
-        self.response.squeeze.assert_called_once()
+        self.prompt.reshape.assert_called_once()
+        self.response.reshape.assert_called_once()
 
     def test_process_single_sample_with_response_mask(self):
         """When response_mask is present, it should be applied to batch."""
         rm_tensor = MagicMock()
-        rm_tensor.squeeze.return_value = rm_tensor
+        rm_tensor.reshape.return_value = rm_tensor
         rm_tensor.size.return_value = 5
         raw_data = {
             'prompts': [self.prompt],
@@ -191,7 +202,7 @@ class TestProcessSingleSample(unittest.TestCase):
             prompt_length=4,
             response_length=6,
         )
-        rm_tensor.squeeze.assert_called_once()
+        rm_tensor.reshape.assert_called_once()
 
     def test_process_single_sample_with_rm_scores(self):
         """When rm_scores is present, it should be written to batch."""

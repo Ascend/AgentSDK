@@ -18,15 +18,20 @@ See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
 
+import importlib
+import sys
 import time
 
 import ray
 import requests
-import torch
 
 from aura.base.log.loggers import Loggers
 
 logger = Loggers(__name__).get_logger()
+
+# Tensor creation needs torch, but HTTP/scalar control helpers do not. Resolve
+# it lazily so CPU actors do not initialize an accelerator backend for logging.
+torch = None
 
 MIN_RETRY_COUNT = 1
 DEFAULT_RETRY_COUNT = 3
@@ -72,7 +77,8 @@ def post_with_url(url: str, retry: int = MIN_RETRY_COUNT, backoff: float = DEFAU
 
 
 def tensor_item(x):
-    return x.item() if torch.is_tensor(x) else int(x)
+    tensor_module = torch if torch is not None else sys.modules.get("torch")
+    return x.item() if tensor_module is not None and tensor_module.is_tensor(x) else int(x)
 
 
 def create_actor(
@@ -106,6 +112,9 @@ def kill_actor(actor_handle=None):
 
 
 def collator(features, dataset_additional_keys=None):
+    global torch
+    if torch is None:
+        torch = importlib.import_module("torch")
     if dataset_additional_keys is None:
         dataset_additional_keys = []
     features_dict = {

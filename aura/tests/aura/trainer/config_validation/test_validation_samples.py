@@ -27,6 +27,7 @@ from unittest.mock import Mock
 import pytest
 from omegaconf import OmegaConf
 
+from aura.data_manager.streaming_config import streaming_enabled
 from aura.trainer.config_validation import (
     ConfigValidationError, ConfigValidator, RuleRegistry, Severity, ValidationContext, build_default_registry,
 )
@@ -237,6 +238,7 @@ def test_actual_loader_skips_validation_when_path_is_unset(path_value, requested
     validation_loader = Mock(side_effect=AssertionError("Validation data must not be loaded"))
     namespace = {
         "Any": object, "logger": Mock(), "PromptDataset": object,
+        "streaming_enabled": streaming_enabled,
         "build_train_valid_test_datasets": Mock(return_value=("train-data", None, None)),
         "PromptDataLoader": Mock(return_value=["train-example"]),
         "build_validate_test_dataloader": validation_loader,

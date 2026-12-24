@@ -24,6 +24,7 @@ from mindspeed_rl.datasets.build_dataset import build_train_valid_test_datasets
 
 from aura.trainer.train_adapter.mindspeed_rl.one_step_off_policy.train_dataset import TrainDataset
 from aura.base.log.loggers import Loggers
+from aura.data_manager.streaming_config import streaming_enabled
 
 logger = Loggers(__name__).get_logger()
 
@@ -98,9 +99,19 @@ class TrainDataLoader(DataLoader):
 
 
 # Optimized data loader
-def optimize_train_dataloader(actor_config, validate_num_samples, consumed_train_samples):
+def optimize_train_dataloader(
+    actor_config, validate_num_samples, consumed_train_samples, *, resume_step=None, resume_state=None, tokenizer=None,
+):
     if not isinstance(consumed_train_samples, int) or consumed_train_samples < 0:
         raise ValueError("consumed_train_samples must be a non-negative integer")
+    if streaming_enabled(actor_config):
+        from aura.data_manager.streaming_train_loader import build_streaming_dataloader
+
+        return build_streaming_dataloader(
+            actor_config, consumed_train_samples, grouped=True, resume_step=resume_step,
+            resume_state=resume_state, tokenizer=tokenizer,
+        )
+
     if consumed_train_samples % actor_config.global_batch_size:
         logger.warning("consumed_train_samples is not divisible by global_batch_size; "
                        "resuming with the legacy floor-division group offset")

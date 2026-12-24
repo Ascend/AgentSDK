@@ -27,6 +27,34 @@ class FieldMapper:
     Field mapper between Verl and Mindspeed_RL
     """
 
+    @staticmethod
+    def convert_rollout_tokens(
+        prompts, responses, response_masks, prompt_ids, pad_token_id, *, rollout_log_probs=None,
+    ):
+        """Pack one live rollout batch in the layout expected by Aura trainers."""
+        pad_sequence = torch.nn.utils.rnn.pad_sequence
+        prompt_batch = pad_sequence(
+            [tokens.flip(dims=[0]) for tokens in prompts],
+            batch_first=True,
+            padding_value=pad_token_id,
+        ).flip(dims=[1])
+        response_batch = pad_sequence(responses, batch_first=True, padding_value=pad_token_id)
+        input_ids = torch.cat([prompt_batch, response_batch], dim=1)
+        attention_mask = torch.where(input_ids != pad_token_id, 1, 0)
+        batch = {
+            "prompts": prompt_batch,
+            "responses": response_batch,
+            "input_ids": input_ids,
+            "prompt_length": [torch.tensor([len(tokens)]) for tokens in prompts],
+            "attention_mask": attention_mask,
+            "position_ids": (attention_mask.cumsum(dim=1) - 1) * attention_mask,
+            "traj_mask": pad_sequence(response_masks, batch_first=True, padding_value=0),
+            "prompt_ids": prompt_ids,
+        }
+        if rollout_log_probs is not None:
+            batch["rollout_log_probs"] = pad_sequence(rollout_log_probs, batch_first=True, padding_value=0.0)
+        return batch
+
     @classmethod
     def convert_batch(cls, raw_data: Dict, pad_token_id: int = 0) -> Dict[str, torch.Tensor]:
         """
@@ -104,12 +132,12 @@ class FieldMapper:
     ):
         """Handling the filling and conversion of individual samples"""
         # A. Prompt Left Padding
-        p_data = prompts_list[idx].squeeze()
+        p_data = prompts_list[idx].reshape(-1)
         p_len = p_data.size(0)
         batch["prompts"][idx, -p_len:] = p_data
 
         # B. Response Right Padding
-        r_data = responses_list[idx].squeeze()
+        r_data = responses_list[idx].reshape(-1)
         r_len = r_data.size(0)
         batch["responses"][idx, :r_len] = r_data
 
@@ -122,7 +150,7 @@ class FieldMapper:
 
         # E. Response Mask
         if 'response_mask' in raw_data and raw_data['response_mask'] is not None:
-            rm_data = raw_data['response_mask'][idx].squeeze()
+            rm_data = raw_data['response_mask'][idx].reshape(-1)
             batch["response_mask"][idx, : rm_data.size(0)] = rm_data
         else:
             # Default: All valid response tokens are 1.
