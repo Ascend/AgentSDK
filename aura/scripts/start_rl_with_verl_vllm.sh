@@ -93,6 +93,19 @@ function start_infer()
     log_warn "hybrid mode, skip start external vllm infer cluster"
     return
   fi
+  # External one_step_off inference runs in a separate process from verl.
+  if [[ ${WORK_MODE} == one_step_off && -z ${ENABLE_PREFIX_CACHING:-} ]]; then
+    local train_yaml="${root_dir}/configs/train/${RESUME_TRAIN_CONF_NAME:-${TRAIN_CONF_NAME}}.yaml"
+    if [[ -f "$train_yaml" ]]; then
+      local cache_setting
+      cache_setting=$(python3 "${scripts_dir}/base/get_yaml.py" "$train_yaml" \
+        verl_conf.actor_rollout_ref.rollout.enable_prefix_caching) || return 1
+      case "$cache_setting" in
+        true|false) export ENABLE_PREFIX_CACHING="$cache_setting" ;;
+      esac
+    fi
+  fi
+
   # 推理节点启动外挂模式的推理集群, 在后台执行, 和训练并行启动
   log_info "start external vllm infer cluster"
   # 如果是断点续训, 则使用RESUME_INFER_CONF_NAME配置文件名称
