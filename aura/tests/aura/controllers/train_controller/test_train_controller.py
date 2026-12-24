@@ -22,6 +22,7 @@ import types
 import time
 import io
 import os
+import shutil
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch, ANY
 import pytest
@@ -38,6 +39,7 @@ def fake_env():
     fake_ray = types.ModuleType("ray")
     fake_ray.get_actor = MagicMock()
     fake_ray.get = MagicMock()
+    fake_ray.wait = MagicMock(return_value=([], []))
     fake_ray.remote = lambda fn: fn
     fake_ray.get_runtime_context = MagicMock(return_value=MagicMock(node_id="node1"))
     fake_ray.util = types.ModuleType("ray.util")
@@ -164,6 +166,7 @@ def fake_env():
         "shutil": fake_shutil,
         "aura.base.log.loggers": fake_loggers,
         "aura.base.utils.http_server": fake_http_server,
+        "aura.base.utils.globals": types.SimpleNamespace(ROLLOUT_WEIGHTS_PREFIX="/rollout"),
         "aura.controllers.train_controller.dispatch_actor": fake_dispatch_actor_mod,
         "aura.controllers.train_controller.train_server": fake_train_server_mod,
         "aura.controllers.train_controller.train_weight_updater": fake_weight_updater_mod,
@@ -263,6 +266,20 @@ class TestPreInitialize:
         ctrl.initialize_train_server.assert_called_once()
         ctrl.initialize_weight_updater.assert_called_once()
 
+    def test_unused_cpu_buffers_are_released_after_dispatch_is_ready(self, fake_env):
+        ctrl = make_controller(fake_env)
+        order = []
+        ctrl.initialize_dispatch = lambda: order.append('dispatch ready')
+        ctrl.initialize_train_server = lambda: order.append('server ready')
+        ctrl.initialize_weight_updater = lambda: order.append('updater ready')
+        trim = MagicMock(side_effect=lambda padding: order.append('trim'))
+        library = types.SimpleNamespace(malloc_trim=trim)
+        with patch.object(fake_env['mod'].gc, 'collect', side_effect=lambda: order.append('collect')), \
+                patch.object(fake_env['mod'].ctypes, 'CDLL', return_value=library):
+            ctrl.pre_initialize()
+        assert order == ['dispatch ready', 'server ready', 'updater ready', 'collect', 'trim']
+        trim.assert_called_once_with(0)
+
 
 class TestInitializeRollout:
     def test_calls_three_methods(self, fake_env):
@@ -276,6 +293,45 @@ class TestInitializeRollout:
         ctrl.unlock_rollout_unit.assert_called_once()
         ctrl.clean_train_updated_weights.assert_called_once()
 
+    def test_cleanup_finishes_before_any_new_batch_or_weight_export(self, fake_env):
+        ctrl = make_controller(fake_env)
+        order = []
+        ctrl.clean_train_updated_weights = lambda: order.append("cleanup")
+        ctrl.send_initial_batch_groups_to_rollout = lambda: order.append("send")
+        ctrl.unlock_rollout_unit = lambda: order.append("unlock")
+        ctrl.initialize_rollout()
+        assert order == ["cleanup", "send", "unlock"]
+
+    def test_resume_loads_inference_weights_before_sending_or_unlocking(self, fake_env):
+        ctrl = make_controller(fake_env, resume_iteration=12)
+        order = []
+        ctrl.clean_train_updated_weights = lambda: order.append("cleanup")
+        ctrl.update_rollout_weights = lambda version: order.append(("publish", version))
+        ctrl.restore_rollout_weights = lambda version: order.append(("load", version))
+        ctrl.send_initial_batch_groups_to_rollout = lambda: order.append("send")
+        ctrl.unlock_rollout_unit = lambda: order.append("unlock")
+        ctrl.initialize_rollout(resume_parameter_version=6)
+        assert order == ["cleanup", ("publish", 6), ("load", 6), "send", "unlock"]
+
+    def test_failed_resume_does_not_dispatch_any_input(self, fake_env):
+        ctrl = make_controller(fake_env, resume_iteration=12)
+        ctrl.clean_train_updated_weights = MagicMock()
+        ctrl.update_rollout_weights = MagicMock()
+        ctrl.restore_rollout_weights = MagicMock(side_effect=RuntimeError("inference load failed"))
+        ctrl.send_initial_batch_groups_to_rollout = MagicMock()
+        ctrl.unlock_rollout_unit = MagicMock()
+        with pytest.raises(RuntimeError, match="inference load failed"):
+            ctrl.initialize_rollout(resume_parameter_version=6)
+        ctrl.send_initial_batch_groups_to_rollout.assert_not_called()
+        ctrl.unlock_rollout_unit.assert_not_called()
+
+    @pytest.mark.parametrize("reported", [None, True, 5, "6"])
+    def test_resume_requires_an_exact_inference_version_receipt(self, fake_env, reported):
+        ctrl = make_controller(fake_env)
+        fake_env["fake_requests"].post.return_value.json.return_value = {"parameter_version": reported}
+        with pytest.raises(RuntimeError, match="confirm the restored parameter version"):
+            ctrl.restore_rollout_weights(6)
+
 
 class TestUpdateRolloutWeights:
     def test_update_weights_loop(self, fake_env):
@@ -286,13 +342,45 @@ class TestUpdateRolloutWeights:
         ctrl.weight_update_actor.update_weights_to_file.remote = MagicMock()
         ctrl.weight_update_actor.update_weights_finished.remote.side_effect = [False, True]
         fake_env["fake_ray"].get.side_effect = lambda ref: ref
+        fake_env["fake_ray"].wait.return_value = ([], [])
 
         with patch.object(fake_env["mod"], "time") as mock_time:
             mock_time.time.return_value = 1000.0
             ctrl.update_rollout_weights(iteration=1)
 
         assert ctrl.weight_update_actor.update_weights_to_file.remote.called
-        assert fake_env["fake_ray"].get.call_count == 2
+        assert fake_env["fake_ray"].get.call_count == 3
+
+    def test_local_export_respects_already_published_version(self, fake_env):
+        ctrl = make_controller(fake_env)
+        ctrl.local_weight_export = True
+        ctrl.actor_worker._workers = [object()]
+        ctrl._create_weight_dir = MagicMock(return_value="iter_0000001")
+        ctrl.weight_update_actor = MagicMock()
+        ctrl.weight_update_actor.begin_weights_update.remote.side_effect = [True, False]
+        ctrl.weight_update_actor.update_weights_finished.remote.return_value = True
+        fake_env["fake_ray"].get.side_effect = lambda ref: ref
+
+        ctrl.update_rollout_weights(iteration=1)
+        ctrl.update_rollout_weights(iteration=1)
+
+        ctrl.actor_worker.prepare_infer_params_to_cpu.assert_called_once_with("iter_0000001")
+        assert ctrl.weight_update_actor.begin_weights_update.remote.call_count == 2
+        assert ctrl.weight_update_actor.update_weights_finished.remote.call_count == 2
+
+    def test_failed_export_does_not_poll_forever(self, fake_env):
+        ctrl = make_controller(fake_env)
+        ctrl._create_weight_dir = MagicMock(return_value="iter_0000001")
+        ctrl.weight_update_actor = MagicMock()
+        ctrl.weight_update_actor.update_weights_finished.remote.return_value = "poll"
+        fake_env["fake_ray"].wait.return_value = (["failed-export"], [])
+        def get(ref):
+            if ref == "poll":
+                return False
+            raise RuntimeError("worker export failed")
+        fake_env["fake_ray"].get.side_effect = get
+        with pytest.raises(RuntimeError, match="worker export failed"):
+            ctrl.update_rollout_weights(iteration=1)
 
 
 class TestDirHelpers:
@@ -347,6 +435,21 @@ class TestDirHelpers:
 
 
 class TestInitializeDispatch:
+    def test_explicit_streaming_resume_avoids_backend_get_iteration(self, fake_env):
+        ctrl = make_controller(fake_env)
+        ctrl.data_loader = {"streaming": True, "checkpoint_dir": "/data/state"}
+        ctrl.resume_iteration = 12
+        ctrl.actor_worker.get_iteration.side_effect = AssertionError("verl has no MindSpeed get_iteration API")
+        ctrl.initialize_dispatch()
+        call = fake_env["fake_utils_mod"].create_actor.call_args
+        assert call.kwargs["actor_kwargs"] == {
+            "resume_iteration": 12, "resume_state": fake_env["fake_torch"].load.return_value,
+        }
+        assert call.kwargs['options']['runtime_env']['env_vars'] == {
+            'TORCH_DEVICE_BACKEND_AUTOLOAD': '0', 'USE_TORCH': '0',
+        }
+        ctrl.actor_worker.get_iteration.assert_not_called()
+
     def test_create_actor_called(self, fake_env):
         """initialize_dispatch uses create_actor with correct arguments."""
         ctrl = make_controller(fake_env)
@@ -357,6 +460,7 @@ class TestInitializeDispatch:
         fake_ray.get.return_value = None
         ctrl.initialize_dispatch()
         fake_utils.create_actor.assert_called_once()
+        assert 'runtime_env' not in fake_utils.create_actor.call_args.kwargs['options']
         mock_actor.init_done.remote.assert_called_once()
         assert fake_ray.get.called
 
@@ -384,7 +488,7 @@ class TestWaitForRolloutUnitReady:
         ctrl.dispatch_actor.check_rollout_unit_ready.remote.return_value = True
         fake_env["fake_ray"].get.side_effect = lambda ref: ref
         ctrl.wait_for_rollout_unit_ready()
-        assert fake_env["fake_ray"].get.called_once()
+        fake_env["fake_ray"].get.assert_called_once()
 
     def test_timeout_raises(self, fake_env):
         """If timeout exceeded, raise TimeoutError."""
@@ -538,29 +642,66 @@ class TestFinishTraining:
         ctrl.weight_update_actor = MagicMock()
         ctrl.wait_for_rollout_quit = MagicMock()
         fake_utils = fake_env["fake_utils_mod"]
+        calls = MagicMock()
+        calls.attach_mock(ctrl.weight_update_actor.wait_for_pending_exports.remote, "exports")
+        calls.attach_mock(ctrl.dispatch_actor.shutdown.remote, "shutdown")
         ctrl.finish_training()
+        assert [item[0] for item in calls.mock_calls] == ["exports", "shutdown"]
         ctrl.dispatch_actor.shutdown.remote.assert_called_once()
         ctrl.wait_for_rollout_quit.assert_called_once()
         fake_utils.kill_actor.assert_any_call(ctrl.dispatch_actor)
         fake_utils.kill_actor.assert_any_call(ctrl.weight_update_actor)
 
+    def test_failed_notification_keeps_rollout_alive(self, fake_env):
+        ctrl = make_controller(fake_env)
+        ctrl.dispatch_actor = MagicMock()
+        ctrl.weight_update_actor = MagicMock()
+        ctrl.weight_update_actor.wait_for_pending_exports.remote.side_effect = RuntimeError("missing notification")
+        with pytest.raises(RuntimeError, match="missing notification"):
+            ctrl.finish_training()
+        ctrl.dispatch_actor.shutdown.remote.assert_not_called()
+        fake_env["fake_utils_mod"].kill_actor.assert_not_called()
+
 
 class TestCleanTrainUpdatedWeights:
-    def test_directory_exists(self, fake_env):
-        """Deletes all files when directory exists."""
+    def test_preserves_nested_checkpoints_state_and_unrelated_files(self, fake_env, tmp_path, monkeypatch):
         ctrl = make_controller(fake_env)
-        with patch("os.path.exists", return_value=True), \
-             patch("os.path.isdir", return_value=True), \
-             patch("os.walk") as mock_walk, \
-             patch("os.remove") as mock_remove:
-            mock_walk.return_value = [("/tmp/weights", [], ["file1.txt", "file2.txt"])]
-            ctrl.clean_train_updated_weights()
-            assert mock_remove.call_count == 2
+        ctrl.weight_save_dir = str(tmp_path)
+        retained = ["rollout_data_dir/global_step_20/actor/model.pt",
+                    "rollout_data_dir/latest_checkpointed_iteration.txt", "data-state/step_20.json",
+                    "notes.txt", "iter_invalid/data", "rollout/other/data"]
+        removed = ["iter_0000020/model.distcp", "rollout/weights_20/model.safetensors"]
+        for name in retained + removed:
+            file = tmp_path / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(name)
+        external = tmp_path / "outside"
+        external.mkdir()
+        (external / "keep.txt").write_text("keep")
+        (tmp_path / "iter_21").symlink_to(external, target_is_directory=True)
+        monkeypatch.setattr(fake_env["mod"].shutil, "rmtree", shutil.rmtree)
+        ctrl.clean_train_updated_weights()
+        assert all((tmp_path / name).read_text() == name for name in retained)
+        assert all(not (tmp_path / name).exists() for name in removed)
+        assert (external / "keep.txt").read_text() == "keep"
+        assert (tmp_path / "iter_21").is_symlink()
 
-    def test_directory_not_exists(self, fake_env):
+    def test_directory_not_exists(self, fake_env, tmp_path):
         """Does nothing when directory does not exist."""
         ctrl = make_controller(fake_env)
-        with patch("os.path.exists", return_value=False), \
-             patch("os.remove") as mock_remove:
-            ctrl.clean_train_updated_weights()
-            mock_remove.assert_not_called()
+        ctrl.weight_save_dir = str(tmp_path / "missing")
+        ctrl.clean_train_updated_weights()
+        assert not (tmp_path / "missing").exists()
+
+    def test_symlinked_root_does_not_clean_either_export_namespace(self, fake_env, tmp_path):
+        external = tmp_path / "external"
+        for name in ("iter_1", "rollout/weights_1"):
+            path = external / name
+            path.mkdir(parents=True)
+            (path / "keep").write_text("keep")
+        linked = tmp_path / "linked"
+        linked.symlink_to(external, target_is_directory=True)
+        ctrl = make_controller(fake_env, weight_save_dir=str(linked))
+        ctrl.clean_train_updated_weights()
+        fake_env["fake_shutil"].rmtree.assert_not_called()
+        assert (external / "rollout/weights_1/keep").read_text() == "keep"

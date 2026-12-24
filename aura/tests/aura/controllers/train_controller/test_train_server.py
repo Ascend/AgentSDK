@@ -189,7 +189,8 @@ def make_train_server(
 def make_upload_file_mock(content_bytes: bytes = b"test", upload_file_cls=None):
     """Create a mock UploadFile with async read and close."""
     if upload_file_cls is None:
-        upload_file_cls = FakeUploadFile
+        from fastapi import UploadFile
+        upload_file_cls = UploadFile
     mock_file = MagicMock(spec=upload_file_cls)
     mock_file.read = AsyncMock(side_effect=[content_bytes, b""])
     mock_file.close = AsyncMock()
@@ -254,7 +255,7 @@ class TestPutMinibatchToQueue:
         server.dispatch_actor = MagicMock()
 
         server.put_minibatch_to_queue("outputs", "metric")
-        server.dispatch_actor.lock_rollout_unit.assert_called_once()
+        server.dispatch_actor.lock_rollout_unit.remote.assert_called_once()
         server.dispatch_actor.send_batch_groups.remote.assert_not_called()
 
 

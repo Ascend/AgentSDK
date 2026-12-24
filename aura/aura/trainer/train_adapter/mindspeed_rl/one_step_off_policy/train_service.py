@@ -237,7 +237,7 @@ def train(work_mode, train_config, rollout_config, agent_service, infer_service)
     temp_actor_ref_objs = [actor.init_sharding_manager.remote() for actor in actor_worker.actor_handlers]
     ray.get(temp_actor_ref_objs)
 
-    extended_generate_config = ExtendedGenerateConfig(config.get("generate_config"))
+    extended_generate_config = ExtendedGenerateConfig(train_config.get("generate_config"))
     consumed_train_samples = actor_worker.get_consumed_train_samples()
 
     controller = get_train_controller(
