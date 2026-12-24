@@ -22,9 +22,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import json
 import os
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -37,7 +39,6 @@ from verl.experimental.fully_async_policy.detach_utils import MetricsAggregator
 from verl.experimental.separation.ray_trainer import SeparateRayPPOTrainer
 from verl.single_controller.ray import RayClassWithInitArgs, RayWorkerGroup
 from verl.trainer.ppo import core_algos
-from verl.trainer.ppo.core_algos import agg_loss
 from verl.trainer.ppo.ray_trainer import ResourcePoolManager
 from verl.trainer.ppo.utils import Role, WorkerType, need_critic, need_reference_policy, need_reward_model
 from verl.utils.checkpoint.checkpoint_manager import should_save_ckpt_esi
@@ -46,6 +47,9 @@ from verl.utils.tracking import Tracking
 from verl import DataProto
 
 from aura.base.log.loggers import Loggers
+from aura.base.log.config import redact_config
+from aura.base.utils.atomic_io import atomic_write_json, atomic_write_text
+from aura.data_manager.streaming_config import option, streaming_enabled
 from aura.trainer.train_adapter.verl.full_async.checkpoint_utils import checkpoint_version, resolve_checkpoint
 
 logger = Loggers(__name__).get_logger()
@@ -137,6 +141,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
 
         # ==================== SeparateRayPPOTrainer config ====================
         self.global_steps = 0
+        self.completed_steps = 0
         self.epoch = 0
         self.max_steps_duration = 0
         self.progress_bar = None
@@ -156,7 +161,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
             project_name=self.config.trainer.project_name,
             experiment_name=self.config.trainer.experiment_name,
             default_backend=self.config.trainer.logger,
-            config=OmegaConf.to_container(self.config, resolve=True),
+            config=redact_config(self.config),
         )
         # ==================== fully async config ====================
 
@@ -170,6 +175,8 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         self.total_train_steps = None
         self.progress_bar = None
         self.trigger_parameter_sync_step = config.async_training.trigger_parameter_sync_step
+        if type(self.trigger_parameter_sync_step) is not int or self.trigger_parameter_sync_step < 1:
+            raise ValueError("trigger_parameter_sync_step must be a positive integer")
         self.last_ckpt_version = 0
         self._checkpoint_loaded = False
         # Last published version; inference loading is confirmed separately.
@@ -189,6 +196,18 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         self.controller = None
         self.data_manager = None
         self._replay_session = None
+
+    def _uses_streaming(self):
+        return streaming_enabled(option(option(self.config, "extras", {}), "data_loader", {}))
+
+    def prepare_training(self):
+        """Restore once, before the streaming dispatcher is allowed to read."""
+        if not self._checkpoint_loaded:
+            self.load_checkpoint()
+        if self.global_steps == 0:
+            self.global_steps = 1
+        self.completed_steps = self.global_steps - 1
+        return self.completed_steps
 
     def set_replay_session(self, settings):
         from aura.memory.replay.config import ReplayConfig
@@ -264,6 +283,11 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         1. Ray resource pools from configuration
         2. Worker groups for each role (actor, critic, etc.)
         """
+        if self.config.async_training.use_trainer_do_validate:
+            raise NotImplementedError(
+                "Separated trainer validation requires a validation dataloader and rollout manager; "
+                "use_trainer_do_validate must remain false for this trainer"
+            )
         self._init_resource_pools()
         self._create_worker_classes()
         self._init_worker_groups()
@@ -295,6 +319,11 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         self.data_manager = data_manager
 
     def set_total_train_steps(self, total_training_steps):
+        if self._uses_streaming() and total_training_steps % self.trigger_parameter_sync_step:
+            raise ValueError(
+                "Streaming total_train_steps must be a multiple of trigger_parameter_sync_step "
+                "so the final model, optimizer and data checkpoint share a completed sync boundary"
+            )
         self.total_train_steps = total_training_steps
 
         try:
@@ -594,11 +623,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
 
         self.max_steps_duration = 0
 
-        if self.global_steps == 0:
-            self.global_steps = 1
-
-        # 适配verl续训
-        self._load_checkpoint()
+        self.prepare_training()
 
         # Use queue mode, no need for traditional dataloader iterator
         # Initialize to get the first batch of data
@@ -618,26 +643,28 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
 
         self.progress_bar.close()
         await self._maybe_sync_final_weights()
-        # Queue-based training has no validation dataloader/rollout manager.
-        # Do not enter the parent's unconnected validation path at shutdown.
-        self._fit_save_checkpoint(force=True)
+        # Separated training does not have the parent trainer's validation manager.
+        self._fit_save_checkpoint(force=True, final=True)
         self._shutdown_sample_queue("[async-trainer] SampleQueue shutdown signaled")
         self.controller.finish_training()
         logger.info("fully async training finished!!!")
 
     async def _maybe_sync_final_weights(self) -> None:
-        """Sync the final weights to rollout if the loop ended mid-trigger cycle."""
-        if self.local_trigger_step <= 1:
+        """Flush an unpublished version without overwriting published weights."""
+        if self.local_trigger_step > 1:
+            # A streaming cursor can only be saved at a completed sync boundary.
+            if self._uses_streaming():
+                raise ValueError("Final streaming checkpoints require a completed policy sync boundary")
+            # A partial non-streaming cycle contains newer actor weights.
+            self.current_param_version += 1
+            self.local_trigger_step = 1
+        if self.current_param_version <= self.last_synced_param_version:
             return
         logger.info(
             f"[FullyAsyncTrainer] Training loop ended, syncing final weights to rollout "
             f"(param_version={self.current_param_version}, local_trigger_step={self.local_trigger_step}, "
             f"trigger_parameter_sync_step={self.trigger_parameter_sync_step})"
         )
-        # A partial trigger cycle contains newer actor weights. Publish under a
-        # fresh version; never overwrite a version still being aggregated.
-        self.current_param_version += 1
-        self.local_trigger_step = 1
         await self._fit_update_weights()
 
     def _shutdown_sample_queue(self, success_msg: str) -> None:
@@ -673,6 +700,8 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
 
         with marked_timer("step", self.timing_raw):
             batch = await self._fit_generate()
+            if batch is None:
+                raise RuntimeError("Training input exhausted before the requested number of updates")
             logger.info("got a batch, start compute reward")
             batch = self._fit_compute_reward(batch)
             logger.info("start compute log prob")
@@ -701,13 +730,16 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
                 else:
                     self.metrics.update(
                         self._replay_session.commit_success(self.current_param_version, priority_updates))
+            self.completed_steps = self.global_steps
+            if self._uses_streaming():
+                # One queue batch is one source batch, irrespective of policy sync frequency.
+                self.controller.finish_training_iteration(self.global_steps)
             self._fit_update_local_step()
 
             logger.info(f"start update weights, self.local_trigger_step: {self.local_trigger_step}")
             await self._fit_update_weights()
             self._fit_dump_data(batch)
 
-        # await self._fit_validate()
         self._fit_save_checkpoint()
         self._fit_stop_profile()
 
@@ -772,10 +804,9 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
     def _compute_old_log_prob(self, batch: DataProto):
         """Compute old log probabilities with MIS (multiple importance sampling) restore.
 
-        When ``local_trigger_step == 1`` the actor weights are already current,
-        so we simply save a CPU snapshot. Otherwise we swap the trainer's
-        snapshot to version 1 for the forward pass, then restore the trainer's
-        working version to keep MIS bookkeeping consistent.
+        Fully-async training saves the first policy of a sync window. Later
+        steps use that snapshot for the forward pass and restore the trainer's
+        working weights afterwards.
         """
         # MIS snapshots belong to the newly added fully-async streaming mode.
         # One-step-off keeps its original log-prob path and replay correction.
@@ -844,14 +875,20 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         # )
         # self.metrics_aggregator.reset()
 
-    def _fit_save_checkpoint(self, force=False) -> None:
+    def _fit_save_checkpoint(self, force=False, final=False) -> None:
+        # The folder names count parameter versions. Persist streaming checkpoints
+        # only at a completed sync boundary, where version*interval is exact.
+        if self._uses_streaming() and self.local_trigger_step != 1:
+            if final:
+                raise ValueError("Final streaming checkpoints require a completed policy sync boundary")
+            return
         if self.current_param_version == self.last_ckpt_version:
             return
         esi_close_to_expiration = should_save_ckpt_esi(
             max_steps_duration=self.max_steps_duration,
             redundant_time=self.config.trainer.esi_redundant_time,
         )
-        if not self._should_save_now(force, esi_close_to_expiration):
+        if not self._should_save_now(force, esi_close_to_expiration, final=final):
             return
         if esi_close_to_expiration:
             logger.info("Force saving checkpoint: ESI instance expiration approaching.")
@@ -860,7 +897,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
             self._save_checkpoint()
             self.last_ckpt_version = self.current_param_version
 
-    def _should_save_now(self, force, esi_close_to_expiration):
+    def _should_save_now(self, force, esi_close_to_expiration, final=False):
         """Decide whether a checkpoint should be saved at the current step.
 
         Save when enabled and either forced, periodic, or close to ESI expiry.
@@ -868,7 +905,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         """
         if self.config.trainer.save_freq <= 0:
             return False
-        return bool(force or esi_close_to_expiration
+        return bool(final or force or esi_close_to_expiration
                     or self.current_param_version % self.config.trainer.save_freq == 0)
 
     def _fit_postprocess_step(self) -> None:
@@ -898,6 +935,12 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
             self._save_paired_checkpoint(recovery)
             self._replay_source.resume()
             return
+        if self._uses_streaming():
+            if self.local_trigger_step != 1:
+                raise ValueError("Streaming checkpoints require a completed policy sync boundary")
+            if self.completed_steps != self.current_param_version * self.trigger_parameter_sync_step:
+                raise ValueError("Streaming model version and completed training steps disagree")
+            self.controller.save_streaming_checkpoint(self.completed_steps)
         local_global_step_folder = os.path.join(
             self.config.trainer.default_local_dir, f"global_step_{self.current_param_version}"
         )
@@ -910,6 +953,12 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
             max_ckpt_to_keep=max_actor_ckpt_to_keep,
         )
         self._save_critic_checkpoint(local_global_step_folder, max_critic_ckpt_to_keep)
+        if self._uses_streaming():
+            atomic_write_json(Path(local_global_step_folder) / "streaming_trainer.json", {
+                "version": 1, "completed_steps": self.completed_steps,
+                "parameter_version": self.current_param_version,
+                "trigger_parameter_sync_step": self.trigger_parameter_sync_step,
+            })
         self._write_latest_iteration()
 
     def _build_remote_path(self, sub_dir):
@@ -960,8 +1009,7 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         local_latest_checkpointed_iteration = os.path.join(
             self.config.trainer.default_local_dir, "latest_checkpointed_iteration.txt"
         )
-        with open(local_latest_checkpointed_iteration, "w") as f:
-            f.write(str(self.current_param_version))
+        atomic_write_text(local_latest_checkpointed_iteration, str(self.current_param_version))
 
     def _load_checkpoint(self) -> int:
         """Use the Aura loader, not the parent's incompatible step semantics."""
@@ -1013,6 +1061,15 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
         actor_path = os.path.join(global_step_folder, "actor")
         if not os.path.isdir(actor_path):
             raise FileNotFoundError(f"Actor checkpoint does not exist: {actor_path}")
+        completed_steps = version * self.trigger_parameter_sync_step
+        if self._uses_streaming():
+            state = json.loads((Path(global_step_folder) / "streaming_trainer.json").read_text())
+            expected = {"version": 1, "completed_steps": completed_steps,
+                        "parameter_version": version,
+                        "trigger_parameter_sync_step": self.trigger_parameter_sync_step}
+            if (not isinstance(state, dict) or state != expected
+                    or any(type(value) is not int for value in state.values())):
+                raise ValueError("Streaming trainer checkpoint step/version/sync interval mismatch")
         logger.info(f"[FullyAsyncTrainer] Resuming from {global_step_folder}")
 
         self.actor_rollout_wg.load_checkpoint(
@@ -1026,14 +1083,15 @@ class FullyAsyncTrainer(SeparateRayPPOTrainer):
             )
         # Publish counters only after model/optimizer/extra-state loading succeeds.
         self.current_param_version = version
-        self.global_steps = version * self.trigger_parameter_sync_step + 1
+        self.completed_steps = completed_steps
+        self.global_steps = completed_steps + 1
         self.last_ckpt_version = version
         # Rollout startup restores the paired inference weights separately.
         self.last_synced_param_version = version
         self.local_trigger_step = 1
         self._checkpoint_loaded = True
         if self.progress_bar is not None:
-            self.progress_bar.update(version * self.trigger_parameter_sync_step)
+            self.progress_bar.update(completed_steps)
         logger.info(f"[FullyAsyncTrainer] Restored version {version}, next train step {self.global_steps}")
         logger.info("[FullyAsyncTrainer] End loading checkpoint for resume ...")
 

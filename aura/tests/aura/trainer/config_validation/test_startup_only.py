@@ -296,7 +296,7 @@ def test_real_trainer_loop_has_zero_configuration_validation_calls(monkeypatch, 
         monkeypatch.setattr(owner, name, guard)
         guards.append(guard)
     stop = type("TrainingStopException", (Exception,), {})
-    cls = load_body(TRAINER, "FullyAsyncTrainer", {"fit", "fit_step"}, logger=Mock(),
+    cls = load_body(TRAINER, "FullyAsyncTrainer", {"fit", "fit_step", "prepare_training"}, logger=Mock(),
                     marked_timer=lambda *a, **kw: nullcontext(), TrainingStopException=stop)
     trainer = cls()
     trainer.global_steps = trainer.epoch = trainer.current_param_version = 0
@@ -304,7 +304,9 @@ def test_real_trainer_loop_has_zero_configuration_validation_calls(monkeypatch, 
     trainer.local_trigger_step = 1
     trainer.config = SimpleNamespace(trainer=SimpleNamespace(test_freq=-1))
     trainer.progress_bar, trainer.controller = Mock(), Mock()
-    trainer._load_checkpoint = Mock()
+    trainer._checkpoint_loaded = False
+    trainer.load_checkpoint = Mock()
+    trainer._uses_streaming = Mock(return_value=False)
     trainer._maybe_sync_final_weights = AsyncMock()
     trainer._shutdown_sample_queue = Mock()
     trainer._replay_session = None  # The test bypasses the trainer constructor.

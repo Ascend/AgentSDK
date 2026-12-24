@@ -10,7 +10,8 @@ import pytest
 
 
 @pytest.mark.parametrize("start,total", [(1, 1), (1, 2), (2, 2), (2, 3)])
-def test_exact_completed_steps(start, total):
+@pytest.mark.parametrize("streaming", [False, True])
+def test_exact_completed_steps(start, total, streaming):
     path = Path(__file__).resolve().parents[2] / "aura/trainer/train_adapter/verl/full_async/full_async_trainer.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "FullyAsyncTrainer")
@@ -21,7 +22,8 @@ def test_exact_completed_steps(start, total):
                  "marked_timer": lambda *a, **k: nullcontext()}
     exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"), namespace)
     trainer = SimpleNamespace(global_steps=start, total_train_steps=total,
-                              epoch=0, local_trigger_step=1, _replay_session=None)
+                              epoch=0, local_trigger_step=1, _replay_session=None,
+                              _uses_streaming=lambda: streaming, controller=Mock())
     for node in ast.walk(method):
         if isinstance(node, ast.Attribute) and node.attr.startswith("_fit_"):
             setattr(trainer, node.attr, Mock(side_effect=lambda *a, **k: a[0] if a else None))
@@ -49,6 +51,8 @@ def test_exact_completed_steps(start, total):
     assert trainer._fit_update_actor.call_count == total - start + 1
     assert trainer._fit_update_weights.await_count == total - start + 1
     assert trainer.global_steps == total + 1
+    finished = trainer.controller.finish_training_iteration.call_args_list
+    assert [call.args[0] for call in finished] == (completed if streaming else [])
     messages = [call.args[0] for call in logger.info.call_args_list]
     assert [m for m in messages if m.startswith("finished train iteration")] == [
         f"finished train iteration {step}/{total}" for step in completed

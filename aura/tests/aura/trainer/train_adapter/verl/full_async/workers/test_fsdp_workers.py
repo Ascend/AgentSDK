@@ -20,6 +20,9 @@
 
 import unittest
 import sys
+import tempfile
+from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 # Create mock objects
@@ -45,16 +48,24 @@ class MockDetachActorWorker:
 mock_engine_workers = MagicMock()
 mock_engine_workers.DetachActorWorker = MockDetachActorWorker
 
-# Mock required dependency modules
-sys.modules['ray'] = mock_ray
-sys.modules['verl'] = mock_verl
-sys.modules['verl.experimental'] = MagicMock()
-sys.modules['verl.experimental.separation'] = MagicMock()
-sys.modules['verl.experimental.separation.engine_workers'] = mock_engine_workers
-sys.modules['verl.single_controller.base.decorator'] = mock_verl
-
-# Now import the class under test
-from aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers import FsdpDetachActorWorker
+# Restore collection-time dependency bindings before pytest imports other files.
+_dependency_names = ('ray', 'verl', 'verl.experimental', 'verl.experimental.separation',
+                     'verl.experimental.separation.engine_workers',
+                     'verl.single_controller.base.decorator', 'verl.utils.device')
+_original_dependencies = {name: sys.modules.get(name) for name in _dependency_names}
+sys.modules.update({
+    'ray': mock_ray, 'verl': mock_verl, 'verl.experimental': MagicMock(),
+    'verl.experimental.separation': MagicMock(),
+    'verl.experimental.separation.engine_workers': mock_engine_workers,
+    'verl.single_controller.base.decorator': mock_verl,
+    'verl.utils.device': mock_verl.utils.device,
+})
+from aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers import FsdpDetachActorWorker, _direct_export_state
+for _name, _original in _original_dependencies.items():
+    if _original is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _original
 
 
 class TestFsdpDetachActorWorker(unittest.TestCase):
@@ -72,13 +83,23 @@ class TestFsdpDetachActorWorker(unittest.TestCase):
         self.worker.actor.engine = MagicMock()
         self.worker.actor.engine.module = MagicMock()
 
-    def tearDown(self):
-        # Clean up mock modules to avoid affecting other tests
-        modules_to_remove = ['ray', 'verl', 'verl.experimental', 'verl.experimental.separation',
-                            'verl.experimental.separation.engine_workers', 'verl.single_controller.base.decorator']
-        for module_name in modules_to_remove:
-            if module_name in sys.modules:
-                del sys.modules[module_name]
+    def test_direct_export_omits_only_a_verified_tied_qwen3_embedding(self):
+        import torch
+
+        weight = torch.nn.Parameter(torch.arange(4, dtype=torch.float32))
+        embedding = SimpleNamespace(weight=weight)
+        model = SimpleNamespace(
+            config=SimpleNamespace(model_type="qwen3", tie_word_embeddings=True),
+            get_input_embeddings=lambda: embedding,
+            get_output_embeddings=lambda: embedding,
+        )
+        state = {"model.embed_tokens.weight": weight.detach(), "lm_head.weight": weight.detach()}
+        self.assertIs(_direct_export_state(model, state, False), state)
+        self.assertEqual(set(_direct_export_state(model, state, True)), {"model.embed_tokens.weight"})
+        self.assertIn("lm_head.weight", state)
+
+        state["lm_head.weight"] = weight.detach().clone()
+        self.assertIs(_direct_export_state(model, state, True), state)
 
     def test_prepare_infer_params_to_cpu(self):
         # Set up environment
@@ -186,6 +207,38 @@ class TestFsdpDetachActorWorker(unittest.TestCase):
         self.assertEqual(str(context.exception), error_msg)
         mock_dcp_module.state_dict.get_model_state_dict.assert_called_once()
         mock_dcp_module.save.assert_called_once_with(state_dict=mock_state_dict, checkpoint_id=weight_save_dir)
+
+    def test_single_rank_publishes_complete_direct_weights_before_notification(self):
+        import torch
+        from safetensors.torch import load_file
+
+        state = {"weight": torch.arange(17, dtype=torch.float32)}
+        mock_ray.get_actor.reset_mock()
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("torch.distributed.is_initialized", return_value=True), \
+             patch("torch.distributed.get_world_size", return_value=1), \
+             patch("torch.distributed.get_rank", return_value=0), \
+             patch("aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers.get_model_state_dict", return_value=state), \
+             patch("aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers.dcp.save") as save:
+            self.worker.prepare_infer_params_to_cpu(directory)
+            assert torch.equal(load_file(Path(directory) / "model.safetensors")["weight"], state["weight"])
+            save.assert_not_called()
+            mock_ray.get_actor.return_value.weight_saved.remote.assert_called_with(directory)
+
+    def test_single_rank_existing_dcp_is_not_mistaken_for_a_direct_export(self):
+        import torch
+
+        state = {"weight": torch.arange(17, dtype=torch.float32)}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("torch.distributed.is_initialized", return_value=True), \
+             patch("torch.distributed.get_world_size", return_value=1), \
+             patch("torch.distributed.get_rank", return_value=0), \
+             patch("aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers.get_model_state_dict", return_value=state), \
+             patch("aura.trainer.train_adapter.verl.full_async.workers.fsdp_workers.dcp.save") as save:
+            (Path(directory) / ".metadata").write_bytes(b"prior DCP generation")
+            self.worker.prepare_infer_params_to_cpu(directory)
+            save.assert_called_once_with(state_dict=state, checkpoint_id=directory)
+            assert not (Path(directory) / "model.safetensors").exists()
 
 if __name__ == '__main__':
     unittest.main()
