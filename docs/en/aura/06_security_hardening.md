@@ -12,7 +12,7 @@ Software code or programs downloaded from external sources may pose risks. You m
 ## Communication Matrix
 
 Currently, Agent SDK provides distributed training capabilities and supports training in single-node and multi-node scenarios, which requires network communication. PyTorch needs to use TCP for communication,
-while TorchNPU uses HCCL in CANN to communicate between NPU devices. For the communication ports, see [AgentSDK 26.2.0 Communication Matrix](resource/AgentSDK_26.2.0_communication_matrix.xlsx).
+while TorchNPU uses HCCL in CANN to communicate between NPU devices. For the communication ports, see [AgentSDK 26.3.0 Communication Matrix](resource/AgentSDK_26.3.0_communication_matrix.xlsx).
 You need to pay attention to and ensure the security of the communication network between nodes. You can use methods such as iptables to reduce security risks. For network security hardening, refer to [Communication Security Hardening](#communication-security-hardening).
 
 ## Communication Security Hardening
@@ -62,7 +62,7 @@ To reduce security risks, you are advised to harden security for this scenario. 
     ```
 
 2. Examples of reference scripts for setting and removing firewall rules
-    1. Set the firewall for a specific port. In the script, the port number is the port to restrict. For port numbers used in Agent SDK distributed training, refer to the [communication matrix information](resource/AgentSDK_26.2.0_communication_matrix.xlsx).
+    1. Set the firewall for a specific port. In the script, the port number is the port to restrict. For port numbers used in Agent SDK distributed training, refer to the [communication matrix information](resource/AgentSDK_26.3.0_communication_matrix.xlsx).
    The network interface card to restrict is the NIC that the server uses for distributed communication, and the IP address allowed for external access is the IP address of the distributed training server. You can view the NIC and the server IP address with ifconfig.
    In the following output, eth0 is the NIC name and 192.168.1.1 is the server IP address:
 
