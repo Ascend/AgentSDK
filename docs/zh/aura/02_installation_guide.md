@@ -29,7 +29,7 @@
 以Atlas A3系列产品、Ubuntu系统为例，拉取镜像的命令为：
 
 ```shell
-docker pull swr.cn-south-1.myhuaweicloud.com/ascendhub/agentsdk:26.2.0-cann9.0.0-torch_npu2.10.0-a3-ubuntu22.04-py3.11
+docker pull swr.cn-south-1.myhuaweicloud.com/ascendhub/agentsdk:26.3.0-cann9.0.0-torch_npu2.10.0-a3-ubuntu22.04-py3.11
 ```
 
 ##### 选项二：从Dockerfile构建镜像
@@ -39,7 +39,7 @@ docker pull swr.cn-south-1.myhuaweicloud.com/ascendhub/agentsdk:26.2.0-cann9.0.0
 拉取Aura项目源码，进入docker目录，构建镜像，以a3-ubuntu的[Dockerfile](../../../docker/aura/Dockerfile.a3.ubuntu)为例：
 
 ```shell
-git clone https://gitcode.com/Ascend/AgentSDK.git
+git clone -b release_v26.3.0 https://gitcode.com/Ascend/AgentSDK.git
 cd /path/to/AgentSDK/docker/aura
 docker build -f Dockerfile.a3.ubuntu -t your_image_name:your_image_tag .
 ```
@@ -310,7 +310,7 @@ docker rm your_container_name
 # 查看本地镜像，确认镜像名和标签
 docker images
 
-# 删除镜像（将 <image_name>:<tag> 替换为实际镜像名，如 aura-a3:26.2.0）
+# 删除镜像（将 <image_name>:<tag> 替换为实际镜像名，如 aura-a3:26.3.0）
 docker rmi <image_name>:<tag>
 ```
 

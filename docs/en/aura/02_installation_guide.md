@@ -29,7 +29,7 @@ You can pull a prebuilt image directly from the Ascend image repository. For det
 The following example uses an Atlas A3 product with the Ubuntu system. Run the following command to pull the image:
 
 ```shell
-docker pull swr.cn-south-1.myhuaweicloud.com/ascendhub/agentsdk:26.2.0-cann9.0.0-torch_npu2.10.0-a3-ubuntu22.04-py3.11
+docker pull swr.cn-south-1.myhuaweicloud.com/ascendhub/agentsdk:26.3.0-cann9.0.0-torch_npu2.10.0-a3-ubuntu22.04-py3.11
 ```
 
 ##### Option 2: Building an Image from a Dockerfile
@@ -39,7 +39,7 @@ You can quickly build an image from a Dockerfile. The Dockerfile is available in
 Clone the Aura project source code, go to the `docker` directory, and build the image. The following example uses the a3-ubuntu [Dockerfile](../../../docker/aura/Dockerfile.a3.ubuntu):
 
 ```shell
-git clone https://gitcode.com/Ascend/AgentSDK.git
+git clone -b release_v26.3.0 https://gitcode.com/Ascend/AgentSDK.git
 cd /path/to/AgentSDK/docker/aura
 docker build -f Dockerfile.a3.ubuntu -t your_image_name:your_image_tag .
 ```
@@ -310,7 +310,7 @@ docker rm your_container_name
 # View the local images and confirm the image name and tag
 docker images
 
-# Delete the image (replace <image_name>:<tag> with the actual image name, for example, aura-a3:26.2.0)
+# Delete the image (replace <image_name>:<tag> with the actual image name, for example, aura-a3:26.3.0)
 docker rmi <image_name>:<tag>
 ```
 
