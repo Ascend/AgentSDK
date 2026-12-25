@@ -43,6 +43,8 @@ Agent SDK currently covers multiple directions, including the Agentic RL trainin
 | Version   | Maintenance Strategy| Current Status| Release Date| Next Status| EOL Date|
 |-------|----------|----------|----------|----------|---------|
 | master | Long-term support| Development| Under active development and not yet released| Continuous development| - |
+| v26.3.0 | Regular branch| Maintenance| 2026-12-15 | Expected to enter unsupported status on June 15, 2027.| 2027-06-15 |
+| v26.2.0 | Regular branch| Maintenance| 2026-09-09 | Expected to enter unsupported status on March 9, 2027.| 2027-03-09 |
 | v26.1.0 | Regular branch| Maintenance| 2026-07-10 | Expected to enter unsupported status on January 10, 2027.| 2027-01-10 |
 | v26.0.0.beta.1 | Regular branch| EOL| 2026-04-25 | Expected to enter unsupported status on July 25, 2026.| 2026-07-25 |
 
