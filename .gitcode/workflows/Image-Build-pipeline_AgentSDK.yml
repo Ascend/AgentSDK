@@ -1,0 +1,192 @@
+name: Image-Build-pipeline_AgentSDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      agentsdk_branch:
+        description: '分支名，同时用作 Dockerfile 所在 ref 和 GIT_BRANCH'
+        type: string
+        default: 'release_v26.3.0'
+      image_version:
+        description: '镜像版本号'
+        type: string
+        default: '26.3.0'
+      cann_version:
+        description: 'CANN_VERSION'
+        type: string
+        default: '9.0.0'
+      torchnpu_version:
+        description: 'TORCHNPU_VERSION'
+        type: string
+        default: '2.10.0'
+      python_version:
+        description: 'Python 版本号'
+        type: string
+        default: '3.11'
+  # schedule
+
+env:
+  REPO_URL: https://gitcode.com/${{ atomgit.repository }}
+
+  # Dockerfile 里 `git clone -b ${GIT_BRANCH}` 拉的是上游 Ascend/AgentSDK
+  UPSTREAM_REPO: https://gitcode.com/Ascend/AgentSDK.git
+
+  # ---- 产物位置 ----
+  REGISTRY: 'swr.cn-north-4.myhuaweicloud.com'
+  IMAGE_ORG_REPO: 'atlas-release/agentsdk'
+
+  # ---- build context ----
+  BUILD_CONTEXT: 'docker/aura'
+
+  # ---- 双平台合并构建 ----
+  PLATFORMS: 'linux/amd64,linux/arm64'
+
+  # ---- 基础镜像中转映射 ----
+  BASE_IMAGE_MAP: ''
+
+  # buildkit-dev 默认 buildkitTest
+  RUNNER_LABEL: 'buildkitTest'
+
+  # ---- OIDC ----
+  OIDC_ACCOUNT_ID: '0d336831568090260fd5c01450729240'
+  OIDC_REGION: 'cn-north-4'
+  OIDC_PROVIDER: 'pta_swr_nightly'
+  OIDC_DURATION: '3600'
+
+stages:
+  stage_prepare:
+    name: PrepareParams
+    select: selected_by_default
+    jobs:
+      pre_env:
+        name: pre_env
+        runs-on: [ self-hosted, default, x86, cpu=2 ]
+        env:
+          AGENTSDK_BRANCH: ${{ inputs.agentsdk_branch }}
+          IMAGE_VERSION: ${{ inputs.image_version }}
+          CANN_VERSION: ${{ inputs.cann_version }}
+          TORCHNPU_VERSION: ${{ inputs.torchnpu_version }}
+          PYTHON_VERSION: ${{ inputs.python_version }}
+        outputs:
+          agentsdk_branch: ${{ steps.export.outputs.agentsdk_branch }}
+          image_version: ${{ steps.export.outputs.image_version }}
+          cann_version: ${{ steps.export.outputs.cann_version }}
+          torchnpu_version: ${{ steps.export.outputs.torchnpu_version }}
+          python_version: ${{ steps.export.outputs.python_version }}
+        steps:
+          - name: export-params
+            id: export
+            run: |
+              set -eu
+              if ! git ls-remote --exit-code --heads "${{ env.UPSTREAM_REPO }}" "refs/heads/${AGENTSDK_BRANCH}" >/dev/null 2>&1; then
+                printf 'ERROR: %s 不存在于 %s\n' "${AGENTSDK_BRANCH}" "${{ env.UPSTREAM_REPO }}" >&2
+                printf '可用分支：\n' >&2
+                git ls-remote --heads "${{ env.UPSTREAM_REPO }}" | awk '{print "  - " substr($2, 12)}' >&2
+                exit 1
+              fi
+              # Dockerfile 取自本仓（fork），ref 不存在时构建脚本会报 blob URL 解析失败，同样提前挡掉
+              if ! git ls-remote --exit-code --heads --tags "${{ env.REPO_URL }}" \
+                   "refs/heads/${AGENTSDK_BRANCH}" "refs/tags/${AGENTSDK_BRANCH}" >/dev/null 2>&1; then
+                printf 'ERROR: %s 不存在于 %s，需先把上游同名分支同步到 fork\n' \
+                  "${AGENTSDK_BRANCH}" "${{ env.REPO_URL }}" >&2
+                exit 1
+              fi
+              output_file="$(printenv ATOMGIT_OUTPUT)"
+              printf 'agentsdk_branch=%s\n' "${AGENTSDK_BRANCH}" >> "$output_file"
+              printf 'image_version=%s\n' "${IMAGE_VERSION}" >> "$output_file"
+              printf 'cann_version=%s\n' "${CANN_VERSION}" >> "$output_file"
+              printf 'torchnpu_version=%s\n' "${TORCHNPU_VERSION}" >> "$output_file"
+              printf 'python_version=%s\n' "${PYTHON_VERSION}" >> "$output_file"
+              printf 'resolved: branch=%s\n' "${AGENTSDK_BRANCH}"
+              printf 'resolved: tag=%s-cann%s-torch_npu%s-<device>-<system>-py%s\n' \
+                "${IMAGE_VERSION}" "${CANN_VERSION}" "${TORCHNPU_VERSION}" "${PYTHON_VERSION}"
+
+  stage_build:
+    name: ImageBuild
+    select: selected_by_default
+    jobs:
+      # ==================== 910b (Atlas A2) ====================
+      ubuntu_image_910b:
+        name: ubuntu_image_910b
+        uses: pipelineascode/buildkit-dev/.gitcode/workflows/reusable-build-image.yml@v2.3.0
+        with:
+          dockerfile_url: ${{ env.REPO_URL }}/blob/${{ jobs.pre_env.outputs.agentsdk_branch }}/docker/aura/Dockerfile.910b.ubuntu
+          harbor_tag: ${{ jobs.pre_env.outputs.image_version }}-cann${{ jobs.pre_env.outputs.cann_version }}-torch_npu${{ jobs.pre_env.outputs.torchnpu_version }}-910b-ubuntu22.04-py${{ jobs.pre_env.outputs.python_version }}
+          target_platforms: ${{ env.PLATFORMS }}
+          runner_label: ${{ env.RUNNER_LABEL }}
+          build_args: "GIT_BRANCH=${{ jobs.pre_env.outputs.agentsdk_branch }}"
+          harbor_registry: ${{ env.REGISTRY }}
+          harbor_image: ${{ env.IMAGE_ORG_REPO }}
+          build_context: ${{ env.BUILD_CONTEXT }}
+          base_image_map: ${{ env.BASE_IMAGE_MAP }}
+          buildkit_repo: agentsdk-910b-ubuntu
+          oidc_account_id: ${{ env.OIDC_ACCOUNT_ID }}
+          region: ${{ env.OIDC_REGION }}
+          provider_name: ${{ env.OIDC_PROVIDER }}
+          audience: ${{ env.OIDC_PROVIDER }}
+          agency_name: ${{ env.OIDC_PROVIDER }}
+          duration_seconds: ${{ env.OIDC_DURATION }}
+
+      euler_image_910b:
+        name: euler_image_910b
+        uses: pipelineascode/buildkit-dev/.gitcode/workflows/reusable-build-image.yml@v2.3.0
+        with:
+          dockerfile_url: ${{ env.REPO_URL }}/blob/${{ jobs.pre_env.outputs.agentsdk_branch }}/docker/aura/Dockerfile.910b.openeuler
+          harbor_tag: ${{ jobs.pre_env.outputs.image_version }}-cann${{ jobs.pre_env.outputs.cann_version }}-torch_npu${{ jobs.pre_env.outputs.torchnpu_version }}-910b-openeuler24.03-py${{ jobs.pre_env.outputs.python_version }}
+          target_platforms: ${{ env.PLATFORMS }}
+          runner_label: ${{ env.RUNNER_LABEL }}
+          build_args: "GIT_BRANCH=${{ jobs.pre_env.outputs.agentsdk_branch }}"
+          harbor_registry: ${{ env.REGISTRY }}
+          harbor_image: ${{ env.IMAGE_ORG_REPO }}
+          build_context: ${{ env.BUILD_CONTEXT }}
+          base_image_map: ${{ env.BASE_IMAGE_MAP }}
+          buildkit_repo: agentsdk-910b-openeuler
+          oidc_account_id: ${{ env.OIDC_ACCOUNT_ID }}
+          region: ${{ env.OIDC_REGION }}
+          provider_name: ${{ env.OIDC_PROVIDER }}
+          audience: ${{ env.OIDC_PROVIDER }}
+          agency_name: ${{ env.OIDC_PROVIDER }}
+          duration_seconds: ${{ env.OIDC_DURATION }}
+
+      # ==================== a3 (Atlas A3) ====================
+      ubuntu_image_a3:
+        name: ubuntu_image_a3
+        uses: pipelineascode/buildkit-dev/.gitcode/workflows/reusable-build-image.yml@v2.3.0
+        with:
+          dockerfile_url: ${{ env.REPO_URL }}/blob/${{ jobs.pre_env.outputs.agentsdk_branch }}/docker/aura/Dockerfile.a3.ubuntu
+          harbor_tag: ${{ jobs.pre_env.outputs.image_version }}-cann${{ jobs.pre_env.outputs.cann_version }}-torch_npu${{ jobs.pre_env.outputs.torchnpu_version }}-a3-ubuntu22.04-py${{ jobs.pre_env.outputs.python_version }}
+          target_platforms: ${{ env.PLATFORMS }}
+          runner_label: ${{ env.RUNNER_LABEL }}
+          build_args: "GIT_BRANCH=${{ jobs.pre_env.outputs.agentsdk_branch }}"
+          harbor_registry: ${{ env.REGISTRY }}
+          harbor_image: ${{ env.IMAGE_ORG_REPO }}
+          build_context: ${{ env.BUILD_CONTEXT }}
+          base_image_map: ${{ env.BASE_IMAGE_MAP }}
+          buildkit_repo: agentsdk-a3-ubuntu
+          oidc_account_id: ${{ env.OIDC_ACCOUNT_ID }}
+          region: ${{ env.OIDC_REGION }}
+          provider_name: ${{ env.OIDC_PROVIDER }}
+          audience: ${{ env.OIDC_PROVIDER }}
+          agency_name: ${{ env.OIDC_PROVIDER }}
+          duration_seconds: ${{ env.OIDC_DURATION }}
+
+      euler_image_a3:
+        name: euler_image_a3
+        uses: pipelineascode/buildkit-dev/.gitcode/workflows/reusable-build-image.yml@v2.3.0
+        with:
+          dockerfile_url: ${{ env.REPO_URL }}/blob/${{ jobs.pre_env.outputs.agentsdk_branch }}/docker/aura/Dockerfile.a3.openeuler
+          harbor_tag: ${{ jobs.pre_env.outputs.image_version }}-cann${{ jobs.pre_env.outputs.cann_version }}-torch_npu${{ jobs.pre_env.outputs.torchnpu_version }}-a3-openeuler24.03-py${{ jobs.pre_env.outputs.python_version }}
+          target_platforms: ${{ env.PLATFORMS }}
+          runner_label: ${{ env.RUNNER_LABEL }}
+          build_args: "GIT_BRANCH=${{ jobs.pre_env.outputs.agentsdk_branch }}"
+          harbor_registry: ${{ env.REGISTRY }}
+          harbor_image: ${{ env.IMAGE_ORG_REPO }}
+          build_context: ${{ env.BUILD_CONTEXT }}
+          base_image_map: ${{ env.BASE_IMAGE_MAP }}
+          buildkit_repo: agentsdk-a3-openeuler
+          oidc_account_id: ${{ env.OIDC_ACCOUNT_ID }}
+          region: ${{ env.OIDC_REGION }}
+          provider_name: ${{ env.OIDC_PROVIDER }}
+          audience: ${{ env.OIDC_PROVIDER }}
+          agency_name: ${{ env.OIDC_PROVIDER }}
+          duration_seconds: ${{ env.OIDC_DURATION }}
