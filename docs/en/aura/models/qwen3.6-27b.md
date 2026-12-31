@@ -24,7 +24,7 @@ In co-located mode, modify the following files:
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
 
 verl_conf:
   data:
@@ -44,7 +44,7 @@ In one-step asynchronous disaggregation mode, modify the following files:
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
 
 verl_conf:
   extras:
@@ -64,7 +64,7 @@ In mixed batch scheduling mode, modify the following files:
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
 
 verl_conf:
   extras:

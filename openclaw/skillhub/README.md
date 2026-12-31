@@ -17,10 +17,10 @@
 
 ### 从源码安装
 
-SkillHub 是 AgentSDK 项目的子模块，位于 `openclaw/skillhub` 目录下。
+SkillHub 是 MindSDK-Agent 项目的子模块，位于 `openclaw/skillhub` 目录下。
 
 ```bash
-# 在 AgentSDK 仓库根目录下执行
+# 在 MindSDK-Agent 仓库根目录下执行
 cd openclaw/skillhub
 pip install -e .
 ```
@@ -28,8 +28,8 @@ pip install -e .
 或使用完整路径：
 
 ```bash
-# 克隆 AgentSDK 仓库后
-cd <AgentSDK-root>/openclaw/skillhub
+# 克隆 MindSDK-Agent 仓库后
+cd <MindSDK-Agent-root>/openclaw/skillhub
 pip install -e .
 ```
 
@@ -498,7 +498,7 @@ skillhub config set security.trusted_sources '["<source-name>"]'
 pip install poetry
 
 # 安装依赖
-cd <AgentSDK-root>/openclaw/skillhub
+cd <MindSDK-Agent-root>/openclaw/skillhub
 poetry install
 
 # 运行测试
@@ -542,8 +542,8 @@ MIT 许可证 - 详情见 LICENSE 文件。
 
 ## 贡献
 
-欢迎贡献！请阅读 [贡献指南](https://gitcode.com/Ascend/AgentSDK/blob/master/contributing.md) 了解如何开始。
+欢迎贡献！请阅读 [贡献指南](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/contributing.md) 了解如何开始。
 
 ## 支持
 
-- **问题反馈**: [GitCode Issues](https://gitcode.com/Ascend/AgentSDK/issues)
+- **问题反馈**: [GitCode Issues](https://gitcode.com/Ascend/MindSDK-Agent/issues)

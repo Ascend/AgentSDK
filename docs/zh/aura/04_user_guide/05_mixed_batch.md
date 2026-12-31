@@ -266,7 +266,7 @@ gpu_memory_utilization: 0.6
 ### 步骤 5：启动训练
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 

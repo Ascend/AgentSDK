@@ -198,7 +198,7 @@ verl_conf:
 ### 步骤 4：启动训练
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 

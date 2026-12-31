@@ -232,7 +232,7 @@ For example, if `tensor_parallel_size=8` and `data_parallel_size=2`, inference r
 ### Step 5: Starting Training
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 

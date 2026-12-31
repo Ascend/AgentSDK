@@ -68,7 +68,7 @@ shell脚本在不同操作系统间的换行符可能不同，导致解析错误
 
 ```shell
 # 转换所有shell脚本为Unix格式
-find /path/to/AgentSDK -type f -name "*.sh" -exec dos2unix {} +
+find /path/to/MindSDK-Agent -type f -name "*.sh" -exec dos2unix {} +
 ```
 
 ## IP地址或端口已被绑定<a name="faq_003"></a>

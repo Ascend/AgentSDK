@@ -98,7 +98,7 @@ For the meaning of the parameters, see the comments at the beginning of the file
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
 
 verl_conf:
   data:
@@ -201,7 +201,7 @@ Start the training script.
 
 ```shell
 # Enter your working directory
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 # Start the training script
 bash scripts/start_rl_with_verl_vllm.sh
 ```

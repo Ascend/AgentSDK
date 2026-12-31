@@ -100,7 +100,7 @@ python3 gsm8k.py \
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # 改为本代码仓 aura/configs/train/verl_conf 的绝对路径
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # 改为本代码仓 aura/configs/train/verl_conf 的绝对路径
 
 verl_conf:
   data:
@@ -196,7 +196,7 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 
 ```shell
 # 进入自己的工作目录
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 # 启动训练脚本
 bash scripts/start_rl_with_verl_vllm.sh
 ```

@@ -78,7 +78,7 @@ Use the third-party library [TrajProxy](https://github.com/infzo/TrajProxy) to s
 2. Download the code:
 
     ```shell
-    cd /home/work/AgentSDK/aura/traj_proxy
+    cd /home/work/MindSDK-Agent/aura/traj_proxy
     bash download_traj_proxy.sh
     ```
 

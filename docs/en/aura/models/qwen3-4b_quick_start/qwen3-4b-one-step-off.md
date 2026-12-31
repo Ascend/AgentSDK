@@ -93,7 +93,7 @@ parquet → jsonl → bin/idx
 Use the conversion script [`convert_data.py`](../../../../../aura/cli/convert_data.py) provided in the code repository, and specify the absolute paths of the input parquet file and the output jsonl file with the `--input` and `--output` parameters. For complete data processing instructions, see the [Installation Guide](../../02_installation_guide.md#disaggregation-mode-data-processing).
 
 ```shell
-cd /path/to/AgentSDK/aura/cli
+cd /path/to/MindSDK-Agent/aura/cli
 python convert_data.py \
     --input /path/to/gsm8k-parquet/train.parquet \
     --output /path/to/gsm8k-jsonl/train.jsonl
@@ -138,7 +138,7 @@ map_keys: {"query":"", "response":"labels", "prompt": "question"}
 
 ```shell
 # Process the training set
-cd /path/to/AgentSDK/aura
+cd /path/to/MindSDK-Agent/aura
 python3 -m cli.preprocess_data gsm8k
 ```
 
@@ -179,7 +179,7 @@ For the meaning of the parameters, see the comments at the beginning of the file
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # Change this to the absolute path of the aura/configs/train/verl_conf directory in this code repository
 
 verl_conf:
   extras:
@@ -294,7 +294,7 @@ Start the training script.
 
 ```shell
 # Enter your working directory
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 # Start the training script
 bash scripts/start_rl_with_verl_vllm.sh
 ```

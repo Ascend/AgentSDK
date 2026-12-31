@@ -95,7 +95,7 @@ parquet → jsonl → bin/idx
 使用代码仓中提供的转换脚本 [`convert_data.py`](../../../../../aura/cli/convert_data.py)，通过 `--input` 和 `--output` 参数指定输入 parquet 文件和输出 jsonl 文件的绝对路径。完整的数据处理说明请参考[安装指南](../../02_installation_guide.md#分离模式数据处理)。
 
 ```shell
-cd /path/to/AgentSDK/aura/cli
+cd /path/to/MindSDK-Agent/aura/cli
 python convert_data.py \
     --input /path/to/gsm8k-parquet/train.parquet \
     --output /path/to/gsm8k-jsonl/train.jsonl
@@ -140,7 +140,7 @@ map_keys: {"query":"", "response":"labels", "prompt": "question"}
 
 ```shell
 # 处理训练集
-python3 /path/to/AgentSDK/aura/cli/preprocess_data.py gsm8k
+python3 /path/to/MindSDK-Agent/aura/cli/preprocess_data.py gsm8k
 ```
 
 **生成文件**
@@ -180,7 +180,7 @@ python3 /path/to/AgentSDK/aura/cli/preprocess_data.py gsm8k
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf # 改为本代码仓 aura/configs/train/verl_conf 的绝对路径
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf # 改为本代码仓 aura/configs/train/verl_conf 的绝对路径
 
 verl_conf:
   extras:
@@ -295,7 +295,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 
 ```shell
 # 进入自己的工作目录
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 # 启动训练脚本
 bash scripts/start_rl_with_verl_vllm.sh
 ```

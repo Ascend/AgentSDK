@@ -6,8 +6,8 @@
 
 您可以通过以下方式参与Agent SDK社区建设：
 
-- 通过[Agent SDK新手任务池](https://gitcode.com/Ascend/AgentSDK/issues/59)参与贡献。
-- 通过[Issues](https://gitcode.com/Ascend/AgentSDK/issues)反馈缺陷、提出建议或讨论需求。
+- 通过[Agent SDK新手任务池](https://gitcode.com/Ascend/MindSDK-Agent/issues/59)参与贡献。
+- 通过[Issues](https://gitcode.com/Ascend/MindSDK-Agent/issues)反馈缺陷、提出建议或讨论需求。
 - 提交代码，修复问题或实现新功能。
 - 为已有功能补充测试用例，提升稳定性和可维护性。
 - 改进用户文档、接口文档和示例内容。
@@ -24,7 +24,7 @@
 
 ### Issue
 
-通过[Issues](https://gitcode.com/Ascend/AgentSDK/issues)反馈缺陷、提出建议或讨论需求，我们会尽快回复。
+通过[Issues](https://gitcode.com/Ascend/MindSDK-Agent/issues)反馈缺陷、提出建议或讨论需求，我们会尽快回复。
 
 ### SIG会议
 
@@ -41,8 +41,8 @@ Agent SDK社区通过SIG例会进行技术交流与议题评审，可提前在[�
    将Fork到个人仓的代码克隆到本地进行代码开发。
 
    ```bash
-   git clone https://gitcode.com/<your-username>/AgentSDK.git
-   cd AgentSDK
+   git clone https://gitcode.com/<your-username>/MindSDK-Agent.git
+   cd MindSDK-Agent
    ```
 
 3. **创建开发分支**
@@ -70,7 +70,7 @@ Agent SDK社区通过SIG例会进行技术交流与议题评审，可提前在[�
        CI镜像仅提供基础环境，项目依赖的第三方源码仓库需通过脚本单独下载。
 
        ```bash
-       cd AgentSDK/aura
+       cd MindSDK-Agent/aura
        bash download_third_party.sh
        ```
 
@@ -79,7 +79,7 @@ Agent SDK社区通过SIG例会进行技术交流与议题评审，可提前在[�
        单元测试按模块拆分为两个独立脚本，CI流水线可按需调用：
 
        ```bash
-       cd AgentSDK
+       cd MindSDK-Agent
        # aura 单元测试
        bash script/aura_ut.sh
 
@@ -90,7 +90,7 @@ Agent SDK社区通过SIG例会进行技术交流与议题评审，可提前在[�
        预冒烟测试同样按模块拆分：
 
        ```bash
-       cd AgentSDK
+       cd MindSDK-Agent
        # aura 预冒烟
        bash run_presmoke_aura.sh
 

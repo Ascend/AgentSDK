@@ -1,8 +1,8 @@
 {
-    "name": "AgentSDK Dev",
+    "name": "MindSDK-Agent Dev",
     "image": "swr.cn-north-4.myhuaweicloud.com/ascend-mindx/mindx_arm:SDK_20260112_1",
-    "workspaceFolder": "/workspace/AgentSDK",
-    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace/AgentSDK,type=bind,consistency=consistent",
+    "workspaceFolder": "/workspace/MindSDK-Agent",
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace/MindSDK-Agent,type=bind,consistency=consistent",
     "remoteUser": "root",
     "runArgs": [
         "--device=/dev/davinci_manager",
@@ -21,7 +21,7 @@
     "remoteEnv": {
         "LD_LIBRARY_PATH": "${containerEnv:LD_LIBRARY_PATH}:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver"
     },
-    "postCreateCommand": "find /workspace/AgentSDK -name '*.sh' -exec sed -i 's/\\r$//' {} + && git config --global core.autocrlf input",
+    "postCreateCommand": "find /workspace/MindSDK-Agent -name '*.sh' -exec sed -i 's/\\r$//' {} + && git config --global core.autocrlf input",
     "customizations": {
         "vscode": {
             "extensions": [

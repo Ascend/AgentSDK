@@ -1,19 +1,19 @@
-# AgentSDK Openclaw Docker
+# MindSDK-Agent Openclaw Docker
 
 > [English](./OVERVIEW.md) | 中文
 
 ## 快速参考
 
-- AgentSDK Openclaw 由 [AgentSDK Openclaw](https://gitcode.com/Ascend/AgentSDK/tree/master/openclaw) 维护
+- MindSDK-Agent Openclaw 由 [MindSDK-Agent Openclaw](https://gitcode.com/Ascend/MindSDK-Agent/tree/master/openclaw) 维护
 
 - 从哪里获取帮助
 
-    - [AgentSDK Openclaw 文档](https://gitcode.com/Ascend/AgentSDK/blob/master/openclaw/README.md)
-    - [问题反馈](https://gitcode.com/Ascend/AgentSDK/issues)
+    - [MindSDK-Agent Openclaw 文档](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/openclaw/README.md)
+    - [问题反馈](https://gitcode.com/Ascend/MindSDK-Agent/issues)
 
-## AgentSDK Openclaw Docker
+## MindSDK-Agent Openclaw Docker
 
-AgentSDK Openclaw 是基于 OpenClaw 构建的高易用性多领域 Agent 框架与服务，集成代码生成、网络搜索、研究分析、数学计算等垂直领域 Agent 能力。本文档介绍 AgentSDK Openclaw 的 Docker 镜像架构设计与使用方法。
+MindSDK-Agent Openclaw 是基于 OpenClaw 构建的高易用性多领域 Agent 框架与服务，集成代码生成、网络搜索、研究分析、数学计算等垂直领域 Agent 能力。本文档介绍 MindSDK-Agent Openclaw 的 Docker 镜像架构设计与使用方法。
 
 ## 支持的 Tags 及 Dockerfile 使用方法
 
@@ -31,7 +31,7 @@ Tag 遵循以下格式：
 
 ### 镜像仓库地址
 
-AgentSDK Openclaw 镜像托管在昇腾社区镜像仓库：
+MindSDK-Agent Openclaw 镜像托管在昇腾社区镜像仓库：
 
 ```text
 https://www.hiascend.com/developer/ascendhub
@@ -45,7 +45,7 @@ swr.cn-south-1.myhuaweicloud.com/ascendhub/openclaw:2026.5.22
 
 ### 镜像架构
 
-AgentSDK Openclaw 采用三层镜像架构设计：
+MindSDK-Agent Openclaw 采用三层镜像架构设计：
 
 | 层级 | 镜像标签 | 说明 | 构建文件 |
 |------|---------|------|----------|
@@ -70,20 +70,20 @@ AgentSDK Openclaw 采用三层镜像架构设计：
 
 ## 快速开始
 
-### 构建 AgentSDK Openclaw 镜像
+### 构建 MindSDK-Agent Openclaw 镜像
 
 使用统一构建脚本构建镜像：
 
 ```bash
 # 一键构建全部三层镜像
-cd AgentSDK/openclaw/docker
+cd MindSDK-Agent/openclaw/docker
 bash ./build-openclaw.sh
 
 # 仅构建最终镜像（跳过 base 和 app，使用已有镜像）
 bash ./build-openclaw.sh --skip-base --skip-app
 ```
 
-### 运行 AgentSDK Openclaw 容器
+### 运行 MindSDK-Agent Openclaw 容器
 
 使用部署脚本运行容器：
 
@@ -95,7 +95,7 @@ API_KEY=api-key bash ./scripts/deploy.sh quick -n 1 -m mode-name -u http://xxxx.
 ### 如何二次开发
 
 ```bash
-# 以 AgentSDK Openclaw 镜像为基础镜像，叠加用户软件
+# 以 MindSDK-Agent Openclaw 镜像为基础镜像，叠加用户软件
 FROM openclaw:2026.5.22
 
 # 安装额外依赖

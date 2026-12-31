@@ -18,7 +18,7 @@ Direct mode runs training and inference tasks and exits automatically after the 
 **Startup**
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 
@@ -42,7 +42,7 @@ After Serve mode starts, the system runs continuously and provides HTTP API serv
 **Startup**
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 
@@ -234,14 +234,14 @@ Specify the search paths of configuration files to load predefined configuration
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config    # Path of the original verl default configuration
-    - file://path/to/AgentSDK/aura/configs/train/verl_conf  # Path of the project custom configuration
+    - file://path/to/MindSDK-Agent/aura/configs/train/verl_conf  # Path of the project custom configuration
 ```
 
 **Notes**:
 
 > - `file:///verl/verl/trainer/config`: Points to the default configuration file directory of the verl framework
 >
-> - `file://path/to/AgentSDK/aura/configs/train/verl_conf`: Points to the project custom configuration file directory
+> - `file://path/to/MindSDK-Agent/aura/configs/train/verl_conf`: Points to the project custom configuration file directory
 >
 > - Hydra searches for configuration files in the order of the list
 
