@@ -18,7 +18,7 @@ Direct模式用于执行训练和推理任务，任务完成后自动退出。�
 **启动方式**
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 
@@ -42,7 +42,7 @@ Serve模式启动后，系统将长期运行并提供HTTP API服务。该模式�
 **启动方式**
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 
@@ -235,14 +235,14 @@ Hydra配置系统采用分层组合的方式，通过`hydra.searchpath`和`defau
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config    # verl原始默认配置路径
-    - file://path/to/AgentSDK/aura/configs/train/verl_conf  # 项目自定义配置路径
+    - file://path/to/MindSDK-Agent/aura/configs/train/verl_conf  # 项目自定义配置路径
 ```
 
 **说明**：
 
 > - `file:///verl/verl/trainer/config`：指向verl框架的默认配置文件目录
 >
-> - `file://path/to/AgentSDK/aura/configs/train/verl_conf`：指向项目自定义的配置文件目录
+> - `file://path/to/MindSDK-Agent/aura/configs/train/verl_conf`：指向项目自定义的配置文件目录
 >
 > - Hydra会按照列表顺序依次搜索配置文件
 

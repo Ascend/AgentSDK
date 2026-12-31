@@ -91,7 +91,7 @@ Qwen3.6系列适配主要包含以下工作：
 
 ## 接口定义与设计
 
-本次适配不新增任何对外Python接口，模型切换完全通过配置文件实现。参照仓库 [aura/configs/README.md](https://gitcode.com/Ascend/AgentSDK/blob/master/aura/configs/README.md) 的命名规范，为Qwen3.6-27B和Qwen3.6-35B分别新增共卡模式、分离模式的训练配置文件，以及分离模式下的推理配置文件，业务方在 [base.conf](https://gitcode.com/Ascend/AgentSDK/blob/master/aura/configs/base.conf) 中指定对应的train/infer配置文件名即可一键拉起，无需修改任何训练代码。
+本次适配不新增任何对外Python接口，模型切换完全通过配置文件实现。参照仓库 [aura/configs/README.md](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/aura/configs/README.md) 的命名规范，为Qwen3.6-27B和Qwen3.6-35B分别新增共卡模式、分离模式的训练配置文件，以及分离模式下的推理配置文件，业务方在 [base.conf](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/aura/configs/base.conf) 中指定对应的train/infer配置文件名即可一键拉起，无需修改任何训练代码。
 
 ### 新增配置文件清单
 
@@ -106,7 +106,7 @@ Qwen3.6系列适配主要包含以下工作：
 
 ### 共卡模式关键配置项
 
-参照 [verl_train_hybrid_A3_t16_qwen3_4b_math_fsdp.yaml](https://gitcode.com/Ascend/AgentSDK/blob/master/aura/configs/train/verl_train_hybrid_A3_t16_qwen3_4b_math_fsdp.yaml) 模板，业务方需修改以下参数：
+参照 [verl_train_hybrid_A3_t16_qwen3_4b_math_fsdp.yaml](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/aura/configs/train/verl_train_hybrid_A3_t16_qwen3_4b_math_fsdp.yaml) 模板，业务方需修改以下参数：
 
 - `hydra.searchpath`：指向当前代码仓中 `aura/configs/train/verl_conf` 目录的绝对路径
 - `verl_conf.data.train_files` / `verl_conf.data.val_files`：共卡模式使用parquet格式数据集路径
@@ -117,7 +117,7 @@ Qwen3.6系列适配主要包含以下工作：
 
 ### 分离模式关键配置项
 
-训练侧参照 [verl_train_async_A3_t16_qwen3_4b_math_fsdp.yaml](https://gitcode.com/Ascend/AgentSDK/blob/master/aura/configs/train/verl_train_async_A3_t16_qwen3_4b_math_fsdp.yaml) 模板，推理侧参照 [vllm_infer_i16_qwen3_4b.yaml](https://gitcode.com/Ascend/AgentSDK/blob/master/aura/configs/infer/vllm_infer_i16_qwen3_4b.yaml) 模板，业务方需修改以下参数：
+训练侧参照 [verl_train_async_A3_t16_qwen3_4b_math_fsdp.yaml](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/aura/configs/train/verl_train_async_A3_t16_qwen3_4b_math_fsdp.yaml) 模板，推理侧参照 [vllm_infer_i16_qwen3_4b.yaml](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/aura/configs/infer/vllm_infer_i16_qwen3_4b.yaml) 模板，业务方需修改以下参数：
 
 训练配置：
 
@@ -172,7 +172,7 @@ Qwen3.6系列适配借鉴了以下技术：
 
 在Atlas A3系列产品上，Agent SDK训推调框架支持Qwen3.6系列模型（Qwen3.6-27B/35B）的端到端训练。
 训练数据集 [MATH](https://www.modelscope.cn/datasets/AI-ModelScope/gsm8k) ，entropy、grad-norm有稳定收敛或下降趋势，reward曲线收敛稳定持平参考实现。
-硬件：Atlas A2系列产品、Atlas A3系列产品    
+硬件：Atlas A2系列产品、Atlas A3系列产品
 OS：Ubuntu 22.04 LTS
 
 ## 其他补充说明

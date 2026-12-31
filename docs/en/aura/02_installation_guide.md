@@ -24,7 +24,7 @@ To build a container environment from an image, you must first obtain an image. 
 
 ##### Option 1: Pulling a Prebuilt Image Directly
 
-You can pull a prebuilt image directly from the Ascend image repository. For details, see the [AgentSDK image release page](https://www.hiascend.com/developer/ascendhub/detail/72825ebadb23432ba55dea3f58e68a69).
+You can pull a prebuilt image directly from the Ascend image repository. For details, see the [MindSDK-Agent image release page](https://www.hiascend.com/developer/ascendhub/detail/72825ebadb23432ba55dea3f58e68a69).
 
 The following example uses an Atlas A3 product with the Ubuntu system. Run the following command to pull the image:
 
@@ -39,8 +39,8 @@ You can quickly build an image from a Dockerfile. The Dockerfile is available in
 Clone the Aura project source code, go to the `docker` directory, and build the image. The following example uses the a3-ubuntu [Dockerfile](../../../docker/aura/Dockerfile.a3.ubuntu):
 
 ```shell
-git clone https://gitcode.com/Ascend/AgentSDK.git
-cd /path/to/AgentSDK/docker/aura
+git clone https://gitcode.com/Ascend/MindSDK-Agent.git
+cd /path/to/MindSDK-Agent/docker/aura
 docker build -f Dockerfile.a3.ubuntu -t your_image_name:your_image_tag .
 ```
 
@@ -93,7 +93,7 @@ docker exec -it your_container_name bash
 Before you use the one-click environment configuration script, you must first prepare a CANN 9.0.0 container environment, including installing the CANN 9.0.0 driver and configuring environment variables. You can modify the installation path of third-party libraries as needed. The one-click environment configuration script automatically installs Aura and all of its dependencies, including third-party library dependencies such as vLLM, vllm-ascend, MindSpeed, Megatron-LM, verl, and transformers, as well as Python-related dependencies.
 
 ```shell
-cd /path/to/AgentSDK/docker/aura
+cd /path/to/MindSDK-Agent/docker/aura
 bash build_env.sh
 ```
 
@@ -162,7 +162,7 @@ As in co-located mode, use `gsm8k.py` to convert the gsm8k dataset into the stan
 Use the conversion script [`convert_data.py`](../../../aura/cli/convert_data.py) provided in the code repository to convert parquet to the jsonl format. When you run the script, specify the absolute paths of the input parquet file and the output jsonl file with the `--input` and `--output` parameters:
 
 ```shell
-cd /path/to/AgentSDK/aura/cli
+cd /path/to/MindSDK-Agent/aura/cli
 python convert_data.py --input /path/to/gsm8k-parquet/train.parquet --output /path/to/gsm8k-jsonl/train.jsonl
 python convert_data.py --input /path/to/gsm8k-parquet/test.parquet --output /path/to/gsm8k-jsonl/test.jsonl
 ```
@@ -208,9 +208,9 @@ Before you run the command, you must go to the `aura` directory, because the scr
 
 ```shell
 # Go to the aura directory (required, because the script imports the third_party dependency)
-cd /path/to/AgentSDK/aura
+cd /path/to/MindSDK-Agent/aura
 # Process the training set
-python3 /path/to/AgentSDK/aura/cli/preprocess_data.py gsm8k
+python3 /path/to/MindSDK-Agent/aura/cli/preprocess_data.py gsm8k
 ```
 
 > **Note**: `gsm8k` is the configuration file name (without the `.yaml` suffix). The script automatically loads the corresponding configuration from the `configs/datasets/` directory.

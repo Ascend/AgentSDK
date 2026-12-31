@@ -39,8 +39,8 @@ docker pull swr.cn-south-1.myhuaweicloud.com/ascendhub/agentsdk:26.3.0-cann9.0.0
 拉取Aura项目源码，进入docker目录，构建镜像，以a3-ubuntu的[Dockerfile](../../../docker/aura/Dockerfile.a3.ubuntu)为例：
 
 ```shell
-git clone https://gitcode.com/Ascend/AgentSDK.git
-cd /path/to/AgentSDK/docker/aura
+git clone https://gitcode.com/Ascend/MindSDK-Agent.git
+cd /path/to/MindSDK-Agent/docker/aura
 docker build -f Dockerfile.a3.ubuntu -t your_image_name:your_image_tag .
 ```
 
@@ -93,7 +93,7 @@ docker exec -it your_container_name bash
 使用一键式环境配置脚本前，需提前准备好CANN 9.0.0的容器环境，包括安装CANN 9.0.0的驱动、配置环境变量等，用户可根据实际需求，修改第三方库安装路径。一键式环境配置脚本将自动安装Aura及其所有依赖，包含vLLM、vllm-ascend、MindSpeed、Megatron-LM、verl、transformers等第三方库依赖，以及Python相关依赖。
 
 ```shell
-cd /path/to/AgentSDK/docker/aura
+cd /path/to/MindSDK-Agent/docker/aura
 bash build_env.sh
 ```
 
@@ -162,7 +162,7 @@ parquet → jsonl → bin/idx
 使用代码仓中提供的转换脚本[`convert_data.py`](../../../aura/cli/convert_data.py) 将parquet转换为jsonl格式，执行时通过`--input`和`--output`参数指定输入parquet文件与输出jsonl文件的绝对路径：
 
 ```shell
-cd /path/to/AgentSDK/aura/cli
+cd /path/to/MindSDK-Agent/aura/cli
 python convert_data.py --input /path/to/gsm8k-parquet/train.parquet --output /path/to/gsm8k-jsonl/train.jsonl
 python convert_data.py --input /path/to/gsm8k-parquet/test.parquet --output /path/to/gsm8k-jsonl/test.jsonl
 ```
@@ -208,9 +208,9 @@ map_keys: {"query":"", "response":"labels", "prompt": "question"}
 
 ```shell
 # 进入aura目录（必须，因脚本会导入third_party依赖）
-cd /path/to/AgentSDK/aura
+cd /path/to/MindSDK-Agent/aura
 # 处理训练集
-python3 /path/to/AgentSDK/aura/cli/preprocess_data.py gsm8k
+python3 /path/to/MindSDK-Agent/aura/cli/preprocess_data.py gsm8k
 ```
 
 > **说明**：`gsm8k`为配置文件名（不带`.yaml` 后缀），脚本会自动从`configs/datasets/`目录加载对应的配置。

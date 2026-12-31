@@ -80,7 +80,7 @@
 2. 下载代码：
 
     ```shell
-    cd /home/work/AgentSDK/aura/traj_proxy
+    cd /home/work/MindSDK-Agent/aura/traj_proxy
     bash download_traj_proxy.sh
     ```
 

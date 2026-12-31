@@ -1,4 +1,4 @@
-# AgentSDK Openclaw
+# MindSDK-Agent Openclaw
 
 <p align="center">
   <b>高易用性的多领域 Agent 框架与服务</b><br>
@@ -52,7 +52,7 @@
 # https://www.hiascend.com/developer/ascendhub/detail/5faf337534c847f0b135a52af924bbf4
 
 # 方式二：基于 Dockerfile 构建（三层架构）
-cd AgentSDK/openclaw/docker
+cd MindSDK-Agent/openclaw/docker
 
 # 一键构建全部三层镜像
 bash ./build-openclaw.sh
@@ -92,7 +92,7 @@ bash ./build-openclaw.sh --offline
 
 ```bash
 # 进入项目目录
-cd AgentSDK/openclaw
+cd MindSDK-Agent/openclaw
 
 # 完整部署（生成配置 + 启动集群）
 bash ./scripts/deploy.sh up -p 18789 -i openclaw:custom  # `-p` 表示 OpenClaw 初始容器实例的 gateway 起始端口，`-i` 表示部署使用的 OpenClaw 镜像名称与版本。
@@ -214,7 +214,7 @@ openclaw/
 
 ### 3. 通用 Agent Skill
 
-AgentSDK Openclaw 当前预置的通用 Agent Skill 覆盖多 Agent 协作、安全审查、内容总结、文档转 Markdown 等能力。这些 Skill 基于 OpenClaw 架构开发，可直接挂载到容器中使用。
+MindSDK-Agent Openclaw 当前预置的通用 Agent Skill 覆盖多 Agent 协作、安全审查、内容总结、文档转 Markdown 等能力。这些 Skill 基于 OpenClaw 架构开发，可直接挂载到容器中使用。
 
 #### 当前实际包含的 Skill
 
@@ -267,7 +267,7 @@ docker cp ./my-skill openclaw-1:/home/node/.openclaw/skills/my-skill/
 
 ### 6. 安全沙箱
 
-AgentSDK Openclaw 集成 Docker 沙箱环境，为 Agent 执行提供安全隔离能力。沙箱相关配置代码位于 `scripts/` 目录下，包括配置模板、健康监控脚本等。
+MindSDK-Agent Openclaw 集成 Docker 沙箱环境，为 Agent 执行提供安全隔离能力。沙箱相关配置代码位于 `scripts/` 目录下，包括配置模板、健康监控脚本等。
 
 #### 6.1 沙箱配置参数
 
@@ -321,7 +321,7 @@ bash ./scripts/deploy.sh quick \
 > **说明**：以下示例中 `openclaw-configs` 为此前部署时设置的配置路径，`openclaw-1` 为此前部署时设置的容器名称，请按需设置。
 
 ```bash
-cd AgentSDK/openclaw
+cd MindSDK-Agent/openclaw
 
 # 停止并删除旧容器
 if [ -f openclaw-configs/docker-compose.yml ]; then

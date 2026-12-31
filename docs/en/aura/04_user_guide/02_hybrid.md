@@ -196,7 +196,7 @@ In co-located mode, training and inference share the same group of devices and a
 ### Step 4: Starting Training
 
 ```bash
-cd /home/work/AgentSDK/aura
+cd /home/work/MindSDK-Agent/aura
 bash scripts/start_rl_with_verl_vllm.sh
 ```
 

@@ -1,19 +1,19 @@
-# AgentSDK Openclaw Docker
+# MindSDK-Agent Openclaw Docker
 
 > English | [中文](./OVERVIEW.zh.md)
 
 ## Quick Reference
 
-- AgentSDK Openclaw is maintained by [AgentSDK Openclaw](https://gitcode.com/Ascend/AgentSDK/tree/master/openclaw)
+- MindSDK-Agent Openclaw is maintained by [MindSDK-Agent Openclaw](https://gitcode.com/Ascend/MindSDK-Agent/tree/master/openclaw)
 
 - Where to get help
 
-    - [AgentSDK Openclaw Documentation](https://gitcode.com/Ascend/AgentSDK/blob/master/openclaw/README.md)
-    - [Issue Feedback](https://gitcode.com/Ascend/AgentSDK/issues)
+    - [MindSDK-Agent Openclaw Documentation](https://gitcode.com/Ascend/MindSDK-Agent/blob/master/openclaw/README.md)
+    - [Issue Feedback](https://gitcode.com/Ascend/MindSDK-Agent/issues)
 
-## AgentSDK Openclaw Docker
+## MindSDK-Agent Openclaw Docker
 
-AgentSDK Openclaw is a highly usable multi-domain Agent framework and service built on OpenClaw, integrating vertical domain Agent capabilities such as code generation, web search, research analysis, and mathematical calculation. This document introduces the Docker image architecture design and usage of AgentSDK Openclaw.
+MindSDK-Agent Openclaw is a highly usable multi-domain Agent framework and service built on OpenClaw, integrating vertical domain Agent capabilities such as code generation, web search, research analysis, and mathematical calculation. This document introduces the Docker image architecture design and usage of MindSDK-Agent Openclaw.
 
 ## Supported Tags and Dockerfile Usage
 
@@ -31,7 +31,7 @@ Tags follow the format:
 
 ### Image Repository Address
 
-AgentSDK Openclaw images are hosted on the Atlas Community Image Repository:
+MindSDK-Agent Openclaw images are hosted on the Atlas Community Image Repository:
 
 ```text
 https://www.hiascend.com/developer/ascendhub
@@ -45,7 +45,7 @@ swr.cn-south-1.myhuaweicloud.com/ascendhub/openclaw:2026.5.22
 
 ### Image Architecture
 
-AgentSDK Openclaw adopts a three-layer image architecture design:
+MindSDK-Agent Openclaw adopts a three-layer image architecture design:
 
 | Layer | Image Tag | Description | Dockerfile |
 |-------|-----------|-------------|------------|
@@ -70,20 +70,20 @@ AgentSDK Openclaw adopts a three-layer image architecture design:
 
 ## Quick Start
 
-### Build AgentSDK Openclaw Images
+### Build MindSDK-Agent Openclaw Images
 
 Use the unified build script to build images:
 
 ```bash
 # Build all three layers of images with one click
-cd AgentSDK/openclaw/docker
+cd MindSDK-Agent/openclaw/docker
 bash ./build-openclaw.sh
 
 # Only build the final image (skip base and app, use existing images)
 bash ./build-openclaw.sh --skip-base --skip-app
 ```
 
-### Run AgentSDK Openclaw Containers
+### Run MindSDK-Agent Openclaw Containers
 
 Use the deployment script to run containers:
 
@@ -95,7 +95,7 @@ API_KEY=api-key bash ./scripts/deploy.sh quick -n 1 -m mode-name -u http://xxxx.
 ### How to Develop Secondarily
 
 ```bash
-# Use AgentSDK Openclaw image as base image and add user software
+# Use MindSDK-Agent Openclaw image as base image and add user software
 FROM openclaw:2026.5.22
 
 # Install additional dependencies

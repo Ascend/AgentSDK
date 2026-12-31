@@ -68,7 +68,7 @@ Convert all shell scripts and configuration files to the Unix format.
 
 ```shell
 # Convert all shell scripts to the Unix format
-find /path/to/AgentSDK -type f -name "*.sh" -exec dos2unix {} +
+find /path/to/MindSDK-Agent -type f -name "*.sh" -exec dos2unix {} +
 ```
 
 ## IP Address or Port Already Bound<a name="faq_003"></a>

@@ -717,7 +717,7 @@ direct_conf:
 hydra:
   searchpath:
     - file:///verl/verl/trainer/config
-    - file:///path/to/AgentSDK/aura/configs/train/verl_conf
+    - file:///path/to/MindSDK-Agent/aura/configs/train/verl_conf
 
 defaults:
   - ppo_megatron_trainer
